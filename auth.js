@@ -39,23 +39,29 @@
   var lastSync = null;                    // updated_at облачной версии, которую мы уже применили/записали
   try{ lastSync = localStorage.getItem('tb.lastSync'); }catch(e){}
   function _stampSync(s){ lastSync=s; try{ localStorage.setItem('tb.lastSync', s); }catch(e){} }
+  // v2.84: «локальные данные принадлежат текущему аккаунту» подтверждено. Пока false — НИЧЕГО не отправляем в облако
+  // (app_state, дневная копия, общий календарь): на устройстве могут лежать данные прошлого пользователя (случай dan, 14.09).
+  var _ownerOK = false;
+  var _switching = false;   // идёт _switchAccount / страница ждёт перезагрузки — никаких pull/push/входов
   function busyEditing(){
     var a=document.activeElement;
     return !!(a && (a.tagName==='INPUT'||a.tagName==='TEXTAREA'||a.isContentEditable));
   }
 
   async function pull(initial){
-    if(!currentUser) return;
+    if(!currentUser || _switching) return;
+    if(!_ownerOK) initial=true;   // владение ещё не подтверждено (напр. первый запрос упал) — сверяемся как при входе
     try{
       if(initial){
-        try{
-          var _lu=localStorage.getItem('tb.lastUser');
-          if(_lu && _lu!==currentUser.id){ // другой аккаунт на этом устройстве — чужие метки не применимы
-            try{localStorage.removeItem('tb.dirty');}catch(e){}
-            try{localStorage.removeItem('tb.lastSync');}catch(e){}
-            lastSync=null; _lastPushed=null;
-          }
-        }catch(e){}
+        var _lu=null; try{ _lu=localStorage.getItem('tb.lastUser'); }catch(e){}
+        if(_lu===currentUser.id && lastSync){ _ownerOK=true; }   // свои, уже синхронизированные данные — всё как раньше
+        else if(_lu && _lu!==currentUser.id){ await _switchAccount(_lu); return; }   // данные другого аккаунта
+        else if(!_lu && lastSync){   // старое устройство без lastUser: своё доказывает ТОЧНОЕ совпадение версии облака
+          var own=await client.from('app_state').select('updated_at').eq('user_id',currentUser.id).maybeSingle();
+          if(own.error || _switching || !currentUser) return;
+          if(own.data && own.data.updated_at===lastSync){ _ownerOK=true; try{ localStorage.setItem('tb.lastUser',currentUser.id); }catch(e){} }
+          else { await _switchAccount(null); return; }
+        }
         try{ if(localStorage.getItem('tb.dirty')==='1' && lastSync){ await push(); try{localStorage.setItem('tb.lastUser',currentUser.id);}catch(e){} return; } }catch(e){}
       }
       var res = await client.from('app_state').select('data,updated_at').eq('user_id', currentUser.id).maybeSingle();
@@ -70,23 +76,59 @@
         // страховка: при входе, перед первой перезаписью облаком, сохраняем локальную копию
         if(initial){ try{ var cur=localStorage.getItem(STORE_KEY); if(cur && cur.length>200) localStorage.setItem('tb.preloginBackup', JSON.stringify({at:Date.now(),data:cur})); }catch(e){} }
         var raw = (typeof res.data.data==='string') ? res.data.data : JSON.stringify(res.data.data);
-        if(raw===localState()){ _stampSync(stamp); return; }   // содержимое совпадает — только отметим версию
+        if(raw===localState()){ _stampSync(stamp); _ownerOK=true; try{ localStorage.setItem('tb.lastUser',currentUser.id); }catch(e){} return; }   // содержимое совпадает — только отметим версию
         try{ localStorage.setItem(STORE_KEY, raw); }catch(e){}
         _stampSync(stamp); _lastPushed=raw;
         try{ window._lastSaved=raw; }catch(e){}  // кэш дедупликации save() в главном скрипте
         try{ localStorage.removeItem('tb.dirty'); }catch(e){}
         try{ localStorage.setItem('tb.lastUser',currentUser.id); }catch(e){}
+        _ownerOK=true;
         if(typeof load==='function') load();
         if(typeof renderAll==='function') renderAll();
       }else{
-        await push();   // на сервере пусто — заливаем текущее локальное как первое состояние
+        // на сервере пусто — заливаем текущее локальное как первое состояние. Сюда попадаем только со СВОИМИ данными:
+        // тот же lastUser или устройство, где аккаунтом ещё не пользовались (чужие уходят в _switchAccount).
+        _ownerOK=true; try{ localStorage.setItem('tb.lastUser',currentUser.id); }catch(e){}
+        await push();
       }
     }catch(e){ console.warn('[auth] pull ex', e); }
   }
 
+  // v2.84: на устройстве данные ДРУГОГО (или неизвестного) аккаунта. Их никогда не отправляем в текущий: копия → tb.prevUserBackup
+  // (в UI не показывается), на устройство — облако текущего аккаунта или чистая установка, затем перезагрузка страницы:
+  // в памяти основного скрипта остались чужие встречи/дела/secKey/кэши, сбросить их надёжно может только новая страница.
+  async function _switchAccount(prevUser){
+    if(_switching) return; _switching=true;
+    var uid=currentUser.id;   // currentUser может смениться повторным входом, пока ждём сеть
+    _ownerOK=false; window._johnNoSave=true;   // save() основного скрипта — no-op до перезагрузки
+    if(syncTimer){ clearTimeout(syncTimer); syncTimer=null; }
+    showGate(); setMsg('Загружаю данные аккаунта…');   // чужие данные на экране не показываем
+    var cur=localState();
+    try{ localStorage.removeItem(STORE_KEY); }catch(e){}   // сначала убрать чужое (и освободить место)
+    try{ if(cur && cur.length>200) localStorage.setItem('tb.prevUserBackup', JSON.stringify({at:Date.now(),user:prevUser||null,data:cur})); }catch(e){}
+    // копии прошлого аккаунта: preloginBackup предлагается кнопкой «Вернуть данные из локальной копии» → ушёл бы в новый аккаунт
+    // tb.apikey — личный ключ ИИ прошлого пользователя (иначе запросы нового шли бы с его ключом)
+    ['tb.preloginBackup','tb.conflictBackup','tb.dirty','tb.lastSync','tb.locOn','tb.myFeatNow','tb.apikey'].forEach(function(k){ try{ localStorage.removeItem(k); }catch(e){} });
+    lastSync=null; _lastPushed=null;
+    // сразу: другие вкладки (десктоп) получат событие storage и перезагрузятся; прерванное переключение
+    // (закрыли приложение, пока ждём сеть) продолжится обычным входом uid без чужих данных
+    try{ localStorage.setItem('tb.lastUser', uid); }catch(e){}
+    try{ if(window.johnLoc && johnLoc._mirrorNative) await johnLoc._mirrorNative(false); }catch(e){}   // натив не шлёт позицию под прошлым аккаунтом
+    try{
+      var res=await client.from('app_state').select('data,updated_at').eq('user_id', uid).maybeSingle();
+      if(!res.error && res.data && res.data.data && currentUser && currentUser.id===uid){
+        var raw=(typeof res.data.data==='string') ? res.data.data : JSON.stringify(res.data.data);
+        try{ localStorage.setItem(STORE_KEY, raw); localStorage.setItem('tb.lastSync', res.data.updated_at||''); }
+        catch(e){ try{ localStorage.removeItem(STORE_KEY); localStorage.removeItem('tb.lastSync'); }catch(_){} }
+      }
+      // нет строки или сеть упала — чистая установка; после перезагрузки обычный вход сверит облако ДО любой отправки
+    }catch(e){}
+    location.reload();
+  }
+
   var _lastPushed=null,_pushing=false;
   async function push(){
-    if(!currentUser) return;
+    if(!currentUser || !_ownerOK || _switching) return;   // v2.84: пока не подтверждено, что локальные данные — этого аккаунта
     if(_pushing) return; // не гоняем два push параллельно
     var payload = localState();
     if(payload==null) return;
@@ -148,7 +190,7 @@
     }catch(e){ return null; }
   }
   async function publishSharedCal(force){
-    if(!currentUser)return;
+    if(!currentUser||!_ownerOK||_switching)return;
     if(_teamShareNeeded===null)await _refreshShareNeeded();
     if(!_teamShareNeeded)return;
     var payload=_buildSharedCal(); if(!payload)return;
@@ -229,7 +271,7 @@
       }catch(e){}
     },
     _pushLoc:function(lat,lng,acc){
-      try{ if(!currentUser)return;
+      try{ if(!currentUser||_switching)return;
         // «Живой режим»: если за мной сейчас следят (владелец открыл карту) — пишем чаще (~2с), иначе 8с.
         // Проверяем не чаще раза в 15с; работает и в фоне (натив зовёт _pushLoc на каждый фикс).
         var _n0=Date.now();
@@ -263,7 +305,7 @@
     // Heartbeat: пере-штампует последнюю позицию раз в ~45с, чтобы «на связи» оставалось свежим,
     // даже если охранник стоит на месте (в фоне непрерывность держит натив distanceFilter:0).
     _heartbeat:function(){
-      try{ if(!currentUser||!this._lastCoords)return; var now=Date.now(); if(now-(this._lastPush||0)<40000)return; this._lastPush=now;
+      try{ if(!currentUser||_switching||!this._lastCoords)return; var now=Date.now(); if(now-(this._lastPush||0)<40000)return; this._lastPush=now;
         var L=this._lastCoords;
         client.from('locations').upsert({user_id:currentUser.id,lat:L.lat,lng:L.lng,acc:L.acc,sharing:true,updated_at:new Date().toISOString()},{onConflict:'user_id'}).then(function(){});
       }catch(e){}
@@ -379,7 +421,7 @@
         if(window.johnPush._lsn){ await PN.register(); return; }
         window.johnPush._lsn=true;
         PN.addListener('registration',function(t){
-          try{ localStorage.setItem('tb.pushDbg','token '+String(t.value||'').slice(0,10)); }catch(e){}
+          try{ localStorage.setItem('tb.pushDbg','token '+String(t.value||'').slice(0,10)); localStorage.setItem('tb.pushTok',String(t.value||'')); }catch(e){}
           try{ client.from('push_tokens').upsert({user_id:currentUser.id,token:t.value,platform:'ios',updated_at:new Date().toISOString()},{onConflict:'user_id,token'}).then(function(){}); }catch(e){}
         });
         PN.addListener('registrationError',function(e){ try{ localStorage.setItem('tb.pushDbg','err '+JSON.stringify(e).slice(0,120)); }catch(_){} });
@@ -522,7 +564,7 @@
   var BK_HOUR=9, _bkBusy=false, _bkLastCheck=0;
   function _bkDueTs(){ var d=new Date(); d.setHours(BK_HOUR,0,0,0); if(Date.now()<d.getTime()) d.setDate(d.getDate()-1); return d.getTime(); }
   async function dailyBackupTick(){
-    if(!currentUser||_bkBusy) return;
+    if(!currentUser||!_ownerOK||_switching||_bkBusy) return;
     var now=Date.now(); if(now-_bkLastCheck<15*60*1000) return; _bkLastCheck=now; // проверяем не чаще раза в 15 минут
     _bkBusy=true;
     try{
@@ -570,6 +612,15 @@
     window.save = function(){ var r=_origSave.apply(this, arguments); try{ if(r!==false) scheduleSync(); }catch(e){} return r; };
   }
   document.addEventListener('visibilitychange', function(){ if(document.visibilityState==='hidden') push(); });
+  // v2.84, десктоп: вкладки делят localStorage. Если в другой вкладке сменился аккаунт, память ЭТОЙ страницы
+  // (данные, currentUser) принадлежит другому — её save()/push() записали бы чужое. Только перезагрузка.
+  window.addEventListener('storage', function(e){ try{
+    if(!e || e.key!=='tb.lastUser' || !e.newValue) return;
+    if(currentUser && e.newValue===currentUser.id) return;
+    _ownerOK=false; _switching=true; window._johnNoSave=true;
+    if(syncTimer){ clearTimeout(syncTimer); syncTimer=null; }
+    location.reload();
+  }catch(_){} });
 
   // Живая синхронизация: подтягиваем облако при возврате в приложение и раз в минуту фоном.
   var lastPullAt = 0;
@@ -655,6 +706,7 @@
   }
 
   async function doLogin(){
+    if(_switching){ setMsg('Подождите — загружаю данные аккаунта…'); return; }
     var c=creds(); if(!c.email||!c.pass){ setMsg('Введите email и пароль', true); return; }
     setMsg('Вход…');
     var r = await client.auth.signInWithPassword({ email:c.email, password:c.pass });
@@ -673,6 +725,7 @@
     try{ var o=document.getElementById('authOtp'); if(o) o.focus(); }catch(e){}
   }
   async function doOtpLogin(){
+    if(_switching){ setMsg('Подождите — загружаю данные аккаунта…'); return; }
     var c=creds();
     var code=((document.getElementById('authOtp')||{}).value||'').trim();
     if(!c.email||!code){ setMsg('Нужны email и код из письма', true); return; }
@@ -693,19 +746,33 @@
     try{ localStorage.removeItem('tb.myFeatNow'); if(window.johnResetFeatures)window.johnResetFeatures(); }catch(e){}
     try{ if(window._secStopAll)window._secStopAll(); }catch(e){}
     try{ if(window.johnLoc&&johnLoc.stop) await johnLoc.stop(); }catch(e){} // остановить фон-GPS + heartbeat, снять sharing (пока сессия жива)
+    await _dropDeviceTokens();   // сигналы ушедшего аккаунта больше не звонят на этом устройстве
     try{ await push(); }catch(e){}
     try{ localStorage.removeItem('tb.dirty'); }catch(e){}
     try{ await client.auth.signOut(); }catch(e){}
-    currentUser=null; updateAccountUI(); showGate();
+    currentUser=null; _ownerOK=false; updateAccountUI(); showGate();
+  }
+
+  // v2.84: на общем телефоне токен APNs один, а строки push_tokens/location_push_tokens — на аккаунт.
+  // Без этого сигналы прошлого аккаунта продолжали звонить новому пользователю, а он не мог их погасить.
+  async function _dropDeviceTokens(){
+    if(!currentUser) return;
+    try{ var pt=localStorage.getItem('tb.pushTok'); if(pt) await client.from('push_tokens').delete().eq('user_id',currentUser.id).eq('token',pt); }catch(e){}
+    try{ var P=window.johnLoc&&johnLoc._prefs&&johnLoc._prefs();
+      if(P){ var r=await P.get({key:'locator.pushtoken'}); if(r&&r.value) await client.from('location_push_tokens').delete().eq('user_id',currentUser.id).eq('token',r.value); } }catch(e){}
   }
 
   async function doDelete(){
     if(!currentUser) return;
     if(!window.confirm('Удалить аккаунт и все облачные данные без возможности восстановления?')) return;
+    // как при выходе: остановить локатор и сигналы, пока сессия жива (иначе фон-GPS продолжал бы писать позицию)
+    try{ localStorage.removeItem('tb.myFeatNow'); if(window.johnResetFeatures)window.johnResetFeatures(); }catch(e){}
+    try{ if(window._secStopAll)window._secStopAll(); }catch(e){}
+    try{ if(window.johnLoc&&johnLoc.stop) await johnLoc.stop(); }catch(e){}
     try{ await client.from('app_state').delete().eq('user_id', currentUser.id); }catch(e){}
     try{ var r=await client.rpc('delete_current_user'); if(r&&r.error) console.warn('[auth] delete', r.error.message); }catch(e){}
     try{ await client.auth.signOut(); }catch(e){}
-    currentUser=null; updateAccountUI(); showGate();
+    currentUser=null; _ownerOK=false; updateAccountUI(); showGate();
     setMsg('Аккаунт удалён.');
   }
 

@@ -2449,6 +2449,7 @@ function load(){
 }
 var _lastSaved=null,_quotaWarned=false;
 function save(){
+  if(window._johnNoSave)return false; // v2.84: идёт смена аккаунта (auth.js _switchAccount) — чужое состояние в памяти не записывать
   var s;try{s=JSON.stringify({projects,spheres,coproj,people,seq:_seq,pseq:_pseq,pcolor:_pcolor,sseq:_sseq,scolor:_scolor,cseq:_cseq,ccolor:_ccolor,ui:{dense:ui.dense,sort:ui.sort,remNight:ui.remNight,remMorning:ui.remMorning,notifSeen:ui.notifSeen,lockResume:ui.lockResume},sumLog,meetings,mseq:_mseq,tasks,tseq:_tseq,taskLog,boards,bseq:_bseq,secCmds,secKey,statuses:STATUSES,clr1:1});}catch(e){return;}
   if(_lastSaved===null){try{_lastSaved=localStorage.getItem(STORE_KEY);}catch(e){}}
   if(s===_lastSaved)return false; // ничего не менялось — не трогаем хранилище, синк и уведомления
@@ -3463,7 +3464,7 @@ document.getElementById('confirmYes').addEventListener('click',()=>{const cb=con
 document.getElementById('confirmNo').addEventListener('click',closeConfirm);
 
 // ---------- controls ----------
-window.APP_VER='v2.83';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
+window.APP_VER='v2.84';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
 function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),1600);}
 function animInOnce(id){var el=document.getElementById(id);if(!el)return;el.classList.add('animin');clearTimeout(el._aiT);el._aiT=setTimeout(function(){el.classList.remove('animin');},650);}
 document.getElementById('addBtn').addEventListener('click',addPerson);
