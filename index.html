@@ -3463,7 +3463,7 @@ document.getElementById('confirmYes').addEventListener('click',()=>{const cb=con
 document.getElementById('confirmNo').addEventListener('click',closeConfirm);
 
 // ---------- controls ----------
-window.APP_VER='v2.82';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
+window.APP_VER='v2.83';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
 function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),1600);}
 function animInOnce(id){var el=document.getElementById(id);if(!el)return;el.classList.add('animin');clearTimeout(el._aiT);el._aiT=setTimeout(function(){el.classList.remove('animin');},650);}
 document.getElementById('addBtn').addEventListener('click',addPerson);
@@ -6750,6 +6750,46 @@ function _ckRender(q){
 (function(){var i=document.getElementById('cmdkInp');if(!i)return;
   i.addEventListener('input',function(){_ckRender(i.value);});
   i.addEventListener('keydown',function(e){if(e.key==='Enter'){var f=document.querySelector('#cmdkList [data-ck]');if(f)f.click();}});
+})();
+// v2.83: ЕДИНОЕ ПРАВИЛО СЛОЁВ — последний открытый .cal-экран всегда сверху.
+// Раньше при равном z-index:870 порядок решала позиция в DOM, и экран, открытый «из» более позднего в DOM,
+// оказывался ПОД ним (баги «кнопка не работает»: команда, карточка со схемы, график СБ). Теперь при появлении
+// класса .show экран получает z-index 870+ранг по порядку открытия (потолок 879: ниже сайдбара 880,
+// бэкдропа 900 и шторок 901+). Экраны с базовым z вне 870..879 не трогаются. Проверка: window._layerAudit().
+(function(){
+  var seq=0,managed=[];
+  function restack(){
+    var shown=managed.filter(function(el){return el.classList.contains('show');});
+    shown.sort(function(a,b){return (a._calSeq||0)-(b._calSeq||0);});
+    shown.forEach(function(el,i){el.style.zIndex=String(Math.min(879,870+i));});
+  }
+  var mo=new MutationObserver(function(recs){
+    var ch=false;
+    recs.forEach(function(r){
+      var el=r.target,was=/(^|\s)show(\s|$)/.test(r.oldValue||''),now=el.classList.contains('show');
+      if(now&&!was){el._calSeq=++seq;ch=true;}
+      else if(!now&&was){el.style.zIndex='';el._calSeq=0;ch=true;}
+    });
+    if(ch)restack();
+  });
+  function init(){
+    document.querySelectorAll('.cal').forEach(function(el){
+      var z=parseInt(getComputedStyle(el).zIndex,10);
+      if(!(z>=870&&z<=879))return;
+      managed.push(el);
+      if(el.classList.contains('show'))el._calSeq=++seq;
+      mo.observe(el,{attributes:true,attributeFilter:['class'],attributeOldValue:true});
+    });
+    restack();
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
+  window._layerAudit=function(){
+    var shown=managed.filter(function(el){return el.classList.contains('show');}).sort(function(a,b){return a._calSeq-b._calSeq;});
+    var last=shown[shown.length-1]||null;
+    var probe=document.elementFromPoint(Math.round(innerWidth*0.6),Math.round(innerHeight*0.5));
+    var top=probe&&probe.closest?probe.closest('.cal,.detail,.ppick,.sheet,#sidenav'):null;
+    return {opened:shown.map(function(e){return e.id+':'+e.style.zIndex;}),expectedTop:last&&last.id,actualTop:top&&(top.id||top.className),ok:!last||top===last};
+  };
 })();
 // Enter сохраняет формы задач и встреч
 (function(){
