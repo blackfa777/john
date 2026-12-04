@@ -2443,11 +2443,16 @@ function load(){
       secCmds=Array.isArray(d.secCmds)?d.secCmds:[];secKey=d.secKey||'';STATUSES=Array.isArray(d.statuses)?d.statuses.slice():DEFAULT_STATUSES.slice();
       sumLog=Array.isArray(d.sumLog)?d.sumLog:[];
       if(!d.clr1){people.forEach(p=>p.proj=[]);}
-      migratePeople();
+      migratePeople();_reattachOpen();
       return;}}
   }catch(e){}
-  seed();
+  seed();_reattachOpen();
 }
+// v2.91: load() заменяет все объекты новыми (приём облака, перечитывание) — открытая схема и узел в редакторе указывали бы
+// на старые, и правки на схеме молча не сохранялись. Переводим ссылки на новые объекты по id.
+function _reattachOpen(){try{if(!curBoard)return;const nb=boards.find(b=>b.id===curBoard.id);if(!nb)return;curBoard=nb;
+  if(bEditNode){const nn=(nb.nodes||[]).find(n=>n.id===bEditNode.id);if(nn)bEditNode=nn;}
+  const bc=document.getElementById('boardCanvas');if(bc&&bc.classList.contains('show'))bcRender();}catch(e){}}
 var _lastSaved=null,_quotaWarned=false;
 function save(){
   if(window._johnNoSave)return false; // v2.84: идёт смена аккаунта (auth.js _switchAccount) — чужое состояние в памяти не записывать
@@ -2458,8 +2463,10 @@ function save(){
   var cur;try{cur=localStorage.getItem(STORE_KEY);}catch(e){cur=_lastSaved;}
   if(cur!==_lastSaved){try{sessionStorage.setItem('tb.tabNote','1');}catch(_){}try{location.reload();}catch(_){}return false;}
   // v2.90: метка правки — ДО данных: данные без метки не ушли бы в облако (отправка идёт только при tb.dirty)
+  var _dw=null;try{_dw=localStorage.getItem('tb.dirty');}catch(_){}
   try{localStorage.setItem('tb.dirty','1');localStorage.setItem(STORE_KEY,s);_lastSaved=s;}
-  catch(e){if(!_quotaWarned){_quotaWarned=true;try{toast('⚠ Данные не сохраняются — хранилище переполнено. Сделай экспорт!');}catch(_){}}return false;}
+  catch(e){if(_dw!=='1'){try{localStorage.removeItem('tb.dirty');}catch(_){}} /* v2.91: данные не записались — метку не оставлять (иначе «правка» без правки: отправка старого поверх чужого и стоп приёма облака) */
+    if(!_quotaWarned){_quotaWarned=true;try{toast('⚠ Данные не сохраняются — хранилище переполнено. Сделай экспорт!');}catch(_){}}return false;}
   if(typeof scheduleNativeSoon==='function')scheduleNativeSoon();return true;}
 setTimeout(function(){try{if(sessionStorage.getItem('tb.tabNote')){sessionStorage.removeItem('tb.tabNote');toast('Данные изменились в другой вкладке — страница обновлена. Повторите последнее действие');}}catch(e){}},1500);
 function touch(p){if(p){p.updated=Date.now();lastChanged=p.id;}}
@@ -3470,7 +3477,7 @@ document.getElementById('confirmYes').addEventListener('click',()=>{const cb=con
 document.getElementById('confirmNo').addEventListener('click',closeConfirm);
 
 // ---------- controls ----------
-window.APP_VER='v2.90';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
+window.APP_VER='v2.91';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
 function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),1600);}
 function animInOnce(id){var el=document.getElementById(id);if(!el)return;el.classList.add('animin');clearTimeout(el._aiT);el._aiT=setTimeout(function(){el.classList.remove('animin');},650);}
 document.getElementById('addBtn').addEventListener('click',addPerson);
@@ -3552,7 +3559,7 @@ function _syncSetInfo(){
   if(ft){var kb=0;try{kb=Math.round((localStorage.getItem(STORE_KEY)||'').length/1024);}catch(e){}
     ft.textContent='John '+(window.APP_VER||'')+' · данные: '+kb+' КБ · офлайн на устройстве';}
 }
-(function(){var b=document.getElementById('preloginRestore');if(!b)return;b.addEventListener('click',function(){var bk=null;try{bk=JSON.parse(localStorage.getItem('tb.preloginBackup')||'null');}catch(e){}if(!bk){toast('Копии нет');return;}uiConfirm('Вернуть данные из локальной копии? Текущее состояние будет заменено (и синхронизировано в облако).',function(){try{localStorage.setItem('tb.dirty','1');localStorage.setItem(STORE_KEY,bk.data);}catch(e){}load();renderAll();toast('Локальная копия восстановлена');});});})();
+(function(){var b=document.getElementById('preloginRestore');if(!b)return;b.addEventListener('click',function(){var bk=null;try{bk=JSON.parse(localStorage.getItem('tb.preloginBackup')||'null');}catch(e){}if(!bk){toast('Копии нет');return;}uiConfirm('Вернуть данные из локальной копии? Текущее состояние будет заменено (и синхронизировано в облако).',function(){var ok=false,_dw=null;try{_dw=localStorage.getItem('tb.dirty');localStorage.setItem('tb.dirty','1');localStorage.setItem(STORE_KEY,bk.data);ok=true;}catch(e){if(_dw!=='1'){try{localStorage.removeItem('tb.dirty');}catch(_){}}}if(!ok){toast('⚠ Не удалось — хранилище переполнено');return;}load();renderAll();toast('Локальная копия восстановлена');});});})();
 (function(){var ss=document.getElementById('settingsSheet');if(!ss)return;ss.addEventListener('click',function(e){var row=e.target.closest('.srow.tog');if(!row||e.target.closest('.sw'))return;var sw=row.querySelector('.sw');if(sw)sw.click();});})();
 function closeSettings(){if(settingsSheet.classList.contains('show')){settingsSheet.classList.remove('show');unlockScroll();}}
 (function(){var b=document.getElementById('setBurger');if(b)b.addEventListener('click',function(){ if(window._featSet){closeSettings();goHome();} else openNav(); });})();
