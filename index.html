@@ -2450,9 +2450,10 @@ function load(){
 }
 // v2.91: load() заменяет все объекты новыми (приём облака, перечитывание) — открытая схема и узел в редакторе указывали бы
 // на старые, и правки на схеме молча не сохранялись. Переводим ссылки на новые объекты по id.
-function _reattachOpen(){try{if(tlPerson){const np=people.find(q=>q.id===tlPerson.id);if(np){tlPerson=np;if(document.getElementById('tline').classList.contains('show')){tlEvents=buildTimeline(np);renderTimeline();}}}}catch(e){}
+function _reattachOpen(){try{if(detailPerson&&detailEl.classList.contains('show')&&!people.find(q=>q.id===detailPerson.id)){_syncShield();setTimeout(function(){_syncToast('Человек удалён на другом устройстве — карточка закрыта');},0);}}catch(e){} // v2.96: карточку закроет refreshDetail в renderAll — тап не должен провалиться под неё
+  try{if(tlPerson){const np=people.find(q=>q.id===tlPerson.id);if(np){tlPerson=np;if(document.getElementById('tline').classList.contains('show')){tlEvents=buildTimeline(np);renderTimeline();}}}}catch(e){}
   try{if(!curBoard)return;const bc=document.getElementById('boardCanvas'),open=bc&&bc.classList.contains('show');const nb=boards.find(b=>b.id===curBoard.id);
-  if(!nb){if(open){bEditNode=null;closeBoardSheets();setTimeout(function(){if(curBoard&&!boards.find(b=>b.id===curBoard.id)){closeBoard();toast('Схема удалена на другом устройстве');}},0);}return;}
+  if(!nb){if(open){bEditNode=null;closeBoardSheets();setTimeout(function(){if(curBoard&&!boards.find(b=>b.id===curBoard.id)){_syncShield();closeBoard();_syncToast('Схема удалена на другом устройстве');}},0);}return;}
   curBoard=nb;
   if(bEditNode){const nn=(nb.nodes||[]).find(n=>n.id===bEditNode.id);if(nn)bEditNode=nn;}
   if(open)bcRender();}catch(e){}}
@@ -2461,14 +2462,31 @@ function _reattachOpen(){try{if(tlPerson){const np=people.find(q=>q.id===tlPerso
 function _closeSheetsForSync(){try{if(!document.querySelector('.sheet.show:not(#navSheet)')&&!document.querySelector('.ppick.show')&&!document.querySelector('#jdOverlay.show'))return false;}catch(e){return false;}
   try{closeAllSheets();}catch(e){}try{closeConfirm();}catch(e){}try{jdClose();}catch(e){}
   try{document.querySelectorAll('.sheet.show').forEach(el=>el.classList.remove('show'));backdrop.classList.remove('show');}catch(e){}
-  window._syncShieldUntil=Date.now()+700; // v2.95: тап, начатый по закрытой шторке/выбору даты, не должен провалиться на экран под ней
+  _syncShield(); // v2.95: тап, начатый по закрытой шторке/выбору даты, не должен провалиться на экран под ней
   return true;}
-// v2.95: «щит» после принудительного закрытия — 0.7 с глотаем нажатия (window capture — раньше всех обработчиков),
-// кроме ПИН-экрана, входящего сигнала и экрана входа; pointerup/mouseup не глотаем (граф и схема по ним завершают перетаскивание). Без него «Готово» выбора даты попадало в ✓ чужого дела в календаре.
-['pointerdown','mousedown','click','dblclick'].forEach(function(t){window.addEventListener(t,function(e){
-  if(!e.isTrusted||Date.now()>=(window._syncShieldUntil||0))return; // только настоящие нажатия; программный .click() не трогаем
-  try{if(e.target&&e.target.closest&&e.target.closest('.pinpad,#secCall,#authGate'))return;}catch(x){}
-  if(e.cancelable)e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();},{capture:true,passive:false});});
+// v2.95–2.96: «щит» после закрытия синком (шторки, выбор даты, карточка/схема, удалённые на другом устройстве): 0.7 с глотаем
+// НАСТОЯЩИЕ нажатия (window capture — раньше всех обработчиков; программный .click() не трогаем), кроме ПИН-экрана, входящего
+// сигнала и экрана входа. v2.96: часы монотонные (performance.now — перевод часов назад не включает щит снова) и щит на ЖЕСТ:
+// палец, прижатый под щитом, глотается целиком (движения, отпускание и клик после — иначе пинч на схеме двигал узел, а тап,
+// отпущенный после 0.7 с, всё равно кликал); палец, прижатый ещё ДО закрытия, отпускается штатно (граф и схема завершают
+// перетаскивание), но клик после него глотается. Фокус из закрытой шторки снимается (Enter не сохранит старую форму).
+var _shUntil=0,_shTail=0,_shDown=new Set(),_shEat=new Set(),_shTaint=new Set();
+function _syncShield(){_shUntil=performance.now()+700;_shDown.forEach(function(id){_shTaint.add(id);});
+  try{var a=document.activeElement;if(a&&a.blur&&a.closest&&a.closest('.sheet,.ppick,#jdOverlay,.detail'))a.blur();}catch(e){}}
+function _syncToast(m){try{if(document.querySelector('.pinpad.show')){window._syncNote=m;return;}}catch(e){}toast(m);}
+(function(){
+  function exempt(e){try{return !!(e.target&&e.target.closest&&e.target.closest('.pinpad,#secCall,#authGate'));}catch(x){return false;}}
+  function kill(e){if(e.cancelable)e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();}
+  var o={capture:true,passive:false};
+  window.addEventListener('pointerdown',function(e){var id=e.pointerId;_shDown.add(id);_shEat.delete(id);_shTaint.delete(id);
+    if(!e.isTrusted||performance.now()>=_shUntil||exempt(e))return;_shEat.add(id);kill(e);},o);
+  ['pointermove','pointerup','pointercancel'].forEach(function(t){window.addEventListener(t,function(e){var id=e.pointerId,end=t!=='pointermove';
+    if(end)_shDown.delete(id);
+    if(_shEat.has(id)){if(end){_shEat.delete(id);_shTail=performance.now()+400;}kill(e);return;}
+    if(end&&_shTaint.has(id)){_shTaint.delete(id);_shTail=performance.now()+400;}},o);});
+  ['mousedown','click','dblclick'].forEach(function(t){window.addEventListener(t,function(e){if(!e.isTrusted)return;
+    var n=performance.now();if(n>=_shUntil&&n>=_shTail)return;if(exempt(e))return;kill(e);},o);});
+})();
 var _lastSaved=null,_quotaWarned=false;
 function save(){
   if(window._johnNoSave)return false; // v2.84: идёт смена аккаунта (auth.js _switchAccount) — чужое состояние в памяти не записывать
@@ -3493,7 +3511,7 @@ document.getElementById('confirmYes').addEventListener('click',()=>{const cb=con
 document.getElementById('confirmNo').addEventListener('click',closeConfirm);
 
 // ---------- controls ----------
-window.APP_VER='v2.95';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
+window.APP_VER='v2.96';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
 function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),1600);}
 function animInOnce(id){var el=document.getElementById(id);if(!el)return;el.classList.add('animin');clearTimeout(el._aiT);el._aiT=setTimeout(function(){el.classList.remove('animin');},650);}
 document.getElementById('addBtn').addEventListener('click',addPerson);
@@ -6828,8 +6846,8 @@ function _ckRender(q){
 })();
 // Enter сохраняет формы задач и встреч
 (function(){
-  var tt=document.getElementById('taskText');if(tt)tt.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();document.getElementById('taskSave').click();}});
-  var mn=document.getElementById('meetName');if(mn)mn.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();document.getElementById('meetSave').click();}});
+  var tt=document.getElementById('taskText');if(tt)tt.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();if(!document.getElementById('taskSheet').classList.contains('show'))return;document.getElementById('taskSave').click();}}); // v2.96: шторку закрыл синк — старую форму не сохранять
+  var mn=document.getElementById('meetName');if(mn)mn.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();if(!document.getElementById('meetSheet').classList.contains('show'))return;document.getElementById('meetSave').click();}});
 })();
 (function(){try{const b=parseInt(localStorage.getItem('tb.backupAt')||'0',10);if(!b||Date.now()-b>7*86400000){setTimeout(()=>toast('Совет: сделай «Экспорт» — резервную копию картотеки'),4200);}}catch(e){}})();
 </script>
