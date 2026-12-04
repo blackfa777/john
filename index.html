@@ -2456,6 +2456,12 @@ function _reattachOpen(){try{if(tlPerson){const np=people.find(q=>q.id===tlPerso
   curBoard=nb;
   if(bEditNode){const nn=(nb.nodes||[]).find(n=>n.id===bEditNode.id);if(nn)bEditNode=nn;}
   if(open)bcRender();}catch(e){}}
+// v2.93: auth.js pull применяет облако под открытой шторкой — сначала закрыть шторки (их обработчики держат ссылки на старые
+// объекты: заметка/дело/подарок ушли бы в никуда при тосте «сохранено»). true — что-то было открыто (тост «окно закрыто»)
+function _closeSheetsForSync(){try{if(!document.querySelector('.sheet.show:not(#navSheet)')&&!document.querySelector('.ppick.show'))return false;}catch(e){return false;}
+  try{closeAllSheets();}catch(e){}try{closeConfirm();}catch(e){}
+  try{document.querySelectorAll('.sheet.show').forEach(el=>el.classList.remove('show'));backdrop.classList.remove('show');}catch(e){}
+  return true;}
 var _lastSaved=null,_quotaWarned=false;
 function save(){
   if(window._johnNoSave)return false; // v2.84: идёт смена аккаунта (auth.js _switchAccount) — чужое состояние в памяти не записывать
@@ -3480,7 +3486,7 @@ document.getElementById('confirmYes').addEventListener('click',()=>{const cb=con
 document.getElementById('confirmNo').addEventListener('click',closeConfirm);
 
 // ---------- controls ----------
-window.APP_VER='v2.92';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
+window.APP_VER='v2.93';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
 function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),1600);}
 function animInOnce(id){var el=document.getElementById(id);if(!el)return;el.classList.add('animin');clearTimeout(el._aiT);el._aiT=setTimeout(function(){el.classList.remove('animin');},650);}
 document.getElementById('addBtn').addEventListener('click',addPerson);

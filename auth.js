@@ -61,11 +61,9 @@
   var _switching = false;   // идёт _switchAccount / страница ждёт перезагрузки — никаких pull/push/входов
   function busyEditing(){
     var a=document.activeElement;
-    if(a && (a.tagName==='INPUT'||a.tagName==='TEXTAREA'||a.isContentEditable)) return true;
-    // v2.92: открыта шторка (заметка, дело, подарок, узел схемы, подтверждение…) — её обработчик держит ссылки на объекты
-    // из памяти; load() подменил бы их новыми, и запись ушла бы в старый объект (тост «сохранено», а данных нет).
-    // Облако применится после закрытия шторки (livePull: фокус/видимость/раз в минуту).
-    try{ return !!document.querySelector('.sheet.show:not(#navSheet)'); }catch(e){ return false; }
+    return !!(a && (a.tagName==='INPUT'||a.tagName==='TEXTAREA'||a.isContentEditable));
+    // v2.93: открытая шторка приём НЕ откладывает (v2.92 откладывала: забытая при сворачивании шторка пропускала приём
+    // на возврате, и следующая правка затирала работу с другого устройства) — pull закрывает шторки перед load()
   }
 
   async function pull(initial){
@@ -133,8 +131,13 @@
         try{ localStorage.removeItem('tb.dirty'); }catch(e){}
         try{ localStorage.setItem('tb.lastUser',uid); }catch(e){}
         _ownerOK=true;
+        _lastSharedPub=null;   // v2.93: календарь этой версии публиковало другое устройство — дедуп по своей прошлой публикации неверен
+        // v2.93: открытые шторки — закрыть ДО load(): их обработчики держат ссылки на объекты из памяти, load() подменит их,
+        // и запись ушла бы в старый объект (тост «сохранено», а данных нет)
+        var _shut=false; try{ if(typeof _closeSheetsForSync==='function') _shut=_closeSheetsForSync(); }catch(e){}
         if(typeof load==='function') load();
         if(typeof renderAll==='function') renderAll();
+        if(_shut){ try{ if(typeof toast==='function') toast('Данные обновились с другого устройства — окно закрыто'); }catch(e){} }
       }else{
         // на сервере пусто — заливаем текущее локальное как первое состояние. Сюда попадаем только со СВОИМИ данными:
         // тот же lastUser или устройство, где аккаунтом ещё не пользовались (чужие уходят в _switchAccount).
@@ -201,7 +204,7 @@
     // v2.89: нет правок — нечего отправлять (сворачивание/выход заливали то же самое с новой меткой: ложный конфликт на другом
     // устройстве, а без копии конфликта там стояла отправка). force — только первое состояние в пустое облако.
     // v2.91: правку могла отправить соседняя вкладка — тогда календарь команды (из памяти) публикует эта, если её память свежая
-    if(!force){ try{ if(localStorage.getItem('tb.dirty')!=='1'){ if(localStorage.getItem('tb.sharePending')==='1') _pubPending(); return; } }catch(e){} }
+    if(!force){ try{ if(localStorage.getItem('tb.dirty')!=='1'){ if(localStorage.getItem('tb.sharePending')==='1' || _calChanged()) _pubPending(); return; } }catch(e){} }
     if(_pushing) return; // не гоняем два push параллельно
     var uid=currentUser.id, _gone=function(){ return !currentUser || currentUser.id!==uid || _switching; };   // v2.89: см. pull
     _rdSync();
@@ -252,8 +255,9 @@
     try{
       if(!currentUser){_teamShareNeeded=false;return;}
       var r=await client.from('team_links').select('share,status').eq('owner_id',currentUser.id).eq('status','accepted');
+      if(r.error){ _teamShareNeeded=null; return; }   // v2.93: сбой сети — «неизвестно» (спросим снова), а не «никому не нужен»
       _teamShareNeeded=(r.data||[]).some(function(x){return String(x.share||'').indexOf('calendar')>=0;});
-    }catch(e){_teamShareNeeded=false;}
+    }catch(e){_teamShareNeeded=null;}
   }
   function _buildSharedCal(){
     try{
@@ -275,6 +279,14 @@
   // v2.92: догоняющая публикация (из push без правок) — только если память страницы = последняя версия облака;
   // иначе (облако ушло дальше с другого устройства) выложили бы старый календарь поверх свежего. v2.91 публиковала на каждом
   // сворачивании без проверки — iPhone со старой памятью затирал календарь, опубликованный Mac'ом.
+  // v2.93: календарь в памяти отличается от последней публикации этой страницы (принята чужая версия — _lastSharedPub
+  // сброшен, или сменилась дата: «через N дн», окно событий) — догнать при сворачивании (через ту же сверку с облаком)
+  function _calChanged(){
+    try{ if(!_teamShareNeeded||!currentUser||!_ownerOK||_switching||_noSpace) return false;
+      if(window._lastSaved!==localState()) return false;
+      var c=_buildSharedCal(); return !!c && JSON.stringify(c)!==_lastSharedPub;
+    }catch(e){ return false; }
+  }
   async function _pubPending(){
     if(!currentUser||!_ownerOK||_switching||_noSpace)return;
     var uid=currentUser.id;
@@ -292,6 +304,7 @@
     var uid=currentUser.id;
     if(_teamShareNeeded===null)await _refreshShareNeeded();
     if(!currentUser||currentUser.id!==uid||_switching||!_ownerOK)return;   // v2.89: пока ждали — сменился аккаунт
+    if(_teamShareNeeded===null) return;   // v2.93: не узнали (сеть) — флаг догоняющей публикации не трогаем
     if(!_teamShareNeeded){ _sharePend(false); return; }
     if(window._lastSaved!==localState()){ _sharePend(true); return; }   // v2.91: память этой вкладки устарела — опубликует свежая (v2.92: по флагу)
     var cal=_buildSharedCal(); if(!cal)return;
