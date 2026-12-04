@@ -45,21 +45,10 @@
   function _hasContent(raw){   // есть ли в состоянии что-то пользовательское (пустой seed v2.85 — нет)
     try{ var d=JSON.parse(raw); return ['people','meetings','tasks','boards','coproj','secCmds'].some(function(k){ return Array.isArray(d[k]) && d[k].length; }); }
     catch(e){ return !!raw; } }
-  // v2.85: запись с освобождением места. Не влезло → удаляем самые старые копии прошлых пользователей (кроме keep),
-  // затем preloginBackup и conflictBackup, после каждого удаления — новая попытка. Возвращает true/false.
-  // Молча проваленная запись данных аккаунта приводила к тому, что облако затиралось стартовым набором.
-  function _lsPut(k, v, keep){
-    try{ localStorage.setItem(k, v); return true; }catch(e){}
-    var bk=[];
-    try{ for(var n=0;n<localStorage.length;n++){ var x=localStorage.key(n); if(x && x.indexOf('tb.prevUserBackup')===0 && x!==keep && x!==k){ var at=0; try{ at=JSON.parse(localStorage.getItem(x)).at||0; }catch(_){} bk.push({k:x,at:at}); } } }catch(e){}
-    bk.sort(function(a,b){ return a.at-b.at; });
-    var order=bk.map(function(o){ return o.k; }).concat(['tb.preloginBackup','tb.conflictBackup'].filter(function(x){ return x!==k && x!==keep; }));
-    for(var i=0;i<order.length;i++){
-      try{ localStorage.removeItem(order[i]); }catch(e){}
-      try{ localStorage.setItem(k, v); console.warn('[auth] мало места: удалена копия '+order[i]); return true; }catch(e){}
-    }
-    return false;
-  }
+  // v2.87: нет места под данные аккаунта (QuotaExceeded). Копии в localStorage НЕ удаляем: это могут быть единственные
+  // экземпляры неотправленных данных, а данные аккаунта и так лежат в облаке. Вместо этого до перезагрузки страницы —
+  // ни владения, ни отправки (иначе старый/пустой экран ушёл бы поверх облака), повтор загрузки не чаще раза в 10 минут.
+  var _noSpace=false, _noSpaceAt=0, _noSpaceWarned=false;
   // v2.84: «локальные данные принадлежат текущему аккаунту» подтверждено. Пока false — НИЧЕГО не отправляем в облако
   // (app_state, дневная копия, общий календарь): на устройстве могут лежать данные прошлого пользователя (случай dan, 14.09).
   var _ownerOK = false;
@@ -71,6 +60,7 @@
 
   async function pull(initial){
     if(!currentUser || _switching) return;
+    if(_noSpace && Date.now()-_noSpaceAt<600000) return;
     if(!_ownerOK) initial=true;   // владение ещё не подтверждено (напр. первый запрос упал) — сверяемся как при входе
     try{
       if(initial){
@@ -102,11 +92,14 @@
         if(initial){ try{ var cur=localStorage.getItem(STORE_KEY); if(cur && cur.length>200 && _hasContent(cur)) localStorage.setItem('tb.preloginBackup', JSON.stringify({at:Date.now(),data:cur})); }catch(e){} }
         var raw = (typeof res.data.data==='string') ? res.data.data : JSON.stringify(res.data.data);
         if(raw===localState()){ _stampSync(stamp); _ownerOK=true; try{ localStorage.setItem('tb.lastUser',currentUser.id); }catch(e){} return; }   // содержимое совпадает — только отметим версию
-        if(!_lsPut(STORE_KEY, raw)){   // v2.85: данные не записались — НЕ штампуем и не берём владение, иначе в облако ушёл бы старый/пустой экран
+        var _wrote=false; try{ localStorage.setItem(STORE_KEY, raw); _wrote=true; }catch(e){}
+        if(!_wrote){   // не влезло — версию не штампуем, владение и отправку снимаем (см. _noSpace)
+          _noSpace=true; _noSpaceAt=Date.now(); _ownerOK=false;
           console.warn('[auth] pull: нет места для данных аккаунта');
-          try{ if(typeof toast==='function') toast('⚠ Нет места в памяти устройства — данные аккаунта не загружены'); }catch(e){}
+          if(!_noSpaceWarned){ _noSpaceWarned=true; try{ if(typeof toast==='function') toast('⚠ Нет места в памяти устройства — данные аккаунта не загружены, отправка в облако остановлена'); }catch(e){} }
           return;
         }
+        _noSpace=false;
         _stampSync(stamp); _lastPushed=raw;
         try{ window._lastSaved=raw; }catch(e){}  // кэш дедупликации save() в главном скрипте
         try{ localStorage.removeItem('tb.dirty'); }catch(e){}
@@ -132,11 +125,25 @@
     _ownerOK=false; window._johnNoSave=true;   // save() основного скрипта — no-op до перезагрузки
     if(syncTimer){ clearTimeout(syncTimer); syncTimer=null; }
     showGate(); setMsg('Загружаю данные аккаунта…');   // чужие данные на экране не показываем
-    var cur=localState(), bk=null;
+    var cur=localState(), need=false;
+    // v2.87: копия нужна только тому, чего нет в облаке прошлого: неотправленные правки (dirty) или ни разу не синхронизированное.
+    // Синхронизированное лежит в его облаке — лишние копии только забивали память (и без копии нет утечки: данные просто убираются).
+    try{ need=!!(cur && cur.length>200 && _hasContent(cur) && (localStorage.getItem('tb.dirty')==='1' || !localStorage.getItem('tb.lastSync'))); }catch(e){}
     try{ localStorage.removeItem(STORE_KEY); }catch(e){}   // сначала убрать чужое (и освободить место)
-    if(cur && cur.length>200 && _hasContent(cur)){   // v2.85: слот на каждого прошлого пользователя
-      bk='tb.prevUserBackup.'+(prevUser||'unknown'); var bv=JSON.stringify({at:Date.now(),user:prevUser||null,data:cur});
-      _lsPut(bk,bv);
+    if(need){   // слот на каждого прошлого пользователя; другие слоты не трогаем никогда
+      var bk='tb.prevUserBackup.'+(prevUser||'unknown'), bv=JSON.stringify({at:Date.now(),user:prevUser||null,data:cur}), ok=false;
+      try{ localStorage.setItem(bk,bv); ok=true; }catch(e){}
+      if(!ok){   // копии прошлого аккаунта всё равно удаляются ниже — освободить место ими и повторить
+        ['tb.preloginBackup','tb.conflictBackup'].forEach(function(k){ try{ localStorage.removeItem(k); }catch(e){} });
+        try{ localStorage.setItem(bk,bv); ok=true; }catch(e){}
+      }
+      if(!ok){   // некуда сохранить единственный экземпляр — возвращаем как было (lastUser/dirty/lastSync ещё не тронуты) и выходим
+        try{ localStorage.setItem(STORE_KEY, cur); }catch(e){}
+        await _signOutHard(); currentUser=null; _switching=false; window._johnNoSave=false;
+        try{ updateAccountUI(); }catch(e){} showGate();
+        setMsg('Нет места в памяти устройства для неотправленных данных прошлого аккаунта. Войдите прежним аккаунтом — они уйдут в его облако — или освободите место.', true);
+        return;
+      }
     }
     // копии прошлого аккаунта: preloginBackup предлагается кнопкой «Вернуть данные из локальной копии» → ушёл бы в новый аккаунт
     // tb.apikey — личный ключ ИИ прошлого пользователя (иначе запросы нового шли бы с его ключом)
@@ -150,8 +157,8 @@
       var res=await client.from('app_state').select('data,updated_at').eq('user_id', uid).maybeSingle();
       if(!res.error && res.data && res.data.data && currentUser && currentUser.id===uid){
         var raw=(typeof res.data.data==='string') ? res.data.data : JSON.stringify(res.data.data);
-        if(_lsPut(STORE_KEY, raw, bk)){ try{ localStorage.setItem('tb.lastSync', res.data.updated_at||''); }catch(e){ try{ localStorage.removeItem(STORE_KEY); }catch(_){} } }
-        else { try{ localStorage.removeItem(STORE_KEY); localStorage.removeItem('tb.lastSync'); }catch(_){} }
+        try{ localStorage.setItem(STORE_KEY, raw); localStorage.setItem('tb.lastSync', res.data.updated_at||''); }
+        catch(e){ try{ localStorage.removeItem(STORE_KEY); localStorage.removeItem('tb.lastSync'); }catch(_){} }   // не влезло — после перезагрузки pull
       }
       // нет строки или сеть упала — чистая установка; после перезагрузки обычный вход сверит облако ДО любой отправки
     }catch(e){}
@@ -160,7 +167,7 @@
 
   var _lastPushed=null,_pushing=false;
   async function push(){
-    if(!currentUser || !_ownerOK || _switching) return;   // v2.84: пока не подтверждено, что локальные данные — этого аккаунта
+    if(!currentUser || !_ownerOK || _switching || _noSpace) return;   // v2.84: пока не подтверждено, что локальные данные — этого аккаунта
     if(_pushing) return; // не гоняем два push параллельно
     var payload = localState();
     if(payload==null) return;
@@ -262,13 +269,14 @@
       if(this._natKey)return this._natKey;
       try{
         var r=await client.from('locator_keys').select('key').eq('user_id',currentUser.id).maybeSingle();
-        var key=r&&r.data&&r.data.key;
+        if(!r || r.error) return null;   // v2.87: без сети не выдумывать ключ — натив слал бы несуществующий (loc-ingest → 401)
+        var key=r.data&&r.data.key;
         if(!key){
           key=this._rand();
           var ins=await client.from('locator_keys').upsert({user_id:currentUser.id,key:key,updated_at:new Date().toISOString()},{onConflict:'user_id'}).select('key').maybeSingle();
-          if(ins&&ins.error){ var r2=await client.from('locator_keys').select('key').eq('user_id',currentUser.id).maybeSingle(); key=(r2&&r2.data&&r2.data.key)||key; } // гонка двух устройств
+          if(ins&&ins.error){ var r2=await client.from('locator_keys').select('key').eq('user_id',currentUser.id).maybeSingle(); key=(r2&&!r2.error&&r2.data&&r2.data.key)||null; } // гонка двух устройств
         }
-        this._natKey=key; return key;
+        if(key) this._natKey=key; return key;
       }catch(e){ return null; }
     },
     // Зеркалим key/url/on в нативное хранилище (Capacitor Preferences → UserDefaults),
@@ -834,7 +842,10 @@
     var _delFail=function(){ var m='Не удалось удалить аккаунт — нет связи с сервером. Повторите позже.'; try{ if(typeof toast==='function') toast(m); }catch(e){} setMsg(m,true);
       if(_locWas){ try{ if(window.johnLoc&&johnLoc.start) johnLoc.start(); }catch(e){} } };   // аккаунт остался — вернуть локатор, как был
     try{ var d=await client.from('app_state').delete().eq('user_id', currentUser.id); if(d&&d.error){ _delFail(); return; } }catch(e){ _delFail(); return; }
-    try{ var r=await client.rpc('delete_current_user'); if(r&&r.error){ console.warn('[auth] delete', r.error.message); _delFail(); return; } }catch(e){ _delFail(); return; }
+    // строка app_state уже удалена, аккаунт — ещё нет: при неудаче вернуть строку из локальных данных (иначе первая же
+    // отправка пустого набора с другого устройства стала бы «облаком»); dirty — livePull повторит, если сети нет сейчас
+    var _rowBack=function(){ _lastPushed=null; try{ localStorage.setItem('tb.dirty','1'); }catch(e){} try{ push(); }catch(e){} };
+    try{ var r=await client.rpc('delete_current_user'); if(r&&r.error){ console.warn('[auth] delete', r.error.message); _delFail(); _rowBack(); return; } }catch(e){ _delFail(); _rowBack(); return; }
     try{ localStorage.removeItem('tb.myFeatNow'); if(window.johnResetFeatures)window.johnResetFeatures(); }catch(e){}
     try{ if(window._secStopAll)window._secStopAll(); }catch(e){}
     await _signOutHard();

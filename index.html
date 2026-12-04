@@ -2373,7 +2373,7 @@ let projects=[];
 // они попадали в каждый новый аккаунт и в публичный веб-десктоп)
 const SEED_PEOPLE=[];
 // v2.85: старый набор уже лежит в localStorage устройств и браузеров, где версия ≤v2.84 открывалась без входа. Здесь — только
-// хеши (FNV-1a) тех имён, без самих имён. На устройстве, где ни разу не входили (нет tb.lastUser и tb.lastSync), нетронутые
+// хеши (FNV-1a) тех имён, без самих имён. На устройстве без синхронизации (нет tb.lastSync — не входили или первый вход прервался), нетронутые
 // (updated:0) люди из набора удаляются при загрузке — иначе первый вход залил бы их в новый аккаунт.
 const _OLD_SEED_H=new Set([3567428643,2485832861,3364017325,201598117,3630836050,2415503310,2549026128,379299355,1758361451,2300871643,4278607747,905163758,1005673376,3692102699,795891317,233008115,2227838606,1112274417,1452211184,1783260626,3979720107,555177072,465033808,3968951545,4083033045,884449983,4275296504,721833201,1294204042,1589392274,813428265,3657291069,2480929914,365375802,297279588,297279588,264562993]);
 function _fnv1a(s){let h=0x811c9dc5;for(let k=0;k<s.length;k++){h^=s.charCodeAt(k);h=Math.imul(h,0x01000193)>>>0;}return h>>>0;}
@@ -2429,7 +2429,7 @@ function _plu(n,a,b,c){var x=Math.abs(n)%100,d=x%10;if(x>10&&x<20)return c;if(d>
 function load(){
   try{const raw=localStorage.getItem(STORE_KEY);if(raw){const d=JSON.parse(raw);
     if(d.projects&&Array.isArray(d.people)){
-      try{if(!localStorage.getItem('tb.lastUser')&&!localStorage.getItem('tb.lastSync')){const n0=d.people.length;d.people=d.people.filter(p=>!_oldSeedP(p));if(d.people.length!==n0)localStorage.setItem(STORE_KEY,JSON.stringify(d));}}catch(e){}
+      try{if(!localStorage.getItem('tb.lastSync')){const n0=d.people.length;d.people=d.people.filter(p=>!_oldSeedP(p));if(d.people.length!==n0)localStorage.setItem(STORE_KEY,JSON.stringify(d));}}catch(e){}
       projects=d.projects;people=d.people; // v2.85: пустая картотека — тоже данные (иначе seed() терял встречи/дела)
       spheres=(d.spheres&&d.spheres.length)?d.spheres:SEED_LIFE.map(s=>({id:s.id,nm:s.nm,col:s.col}));
       coproj=Array.isArray(d.coproj)?d.coproj:[];
@@ -3464,7 +3464,7 @@ document.getElementById('confirmYes').addEventListener('click',()=>{const cb=con
 document.getElementById('confirmNo').addEventListener('click',closeConfirm);
 
 // ---------- controls ----------
-window.APP_VER='v2.86';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
+window.APP_VER='v2.87';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
 function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),1600);}
 function animInOnce(id){var el=document.getElementById(id);if(!el)return;el.classList.add('animin');clearTimeout(el._aiT);el._aiT=setTimeout(function(){el.classList.remove('animin');},650);}
 document.getElementById('addBtn').addEventListener('click',addPerson);
