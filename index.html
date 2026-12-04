@@ -2472,7 +2472,7 @@ function _closeSheetsForSync(){_syncLoadPending=true;setTimeout(function(){_sync
 // палец, прижатый под щитом, глотается целиком (движения, отпускание и клик после — иначе пинч на схеме двигал узел, а тап,
 // отпущенный после 0.7 с, всё равно кликал); палец, прижатый ещё ДО закрытия, отпускается штатно (граф и схема завершают
 // перетаскивание), но клик после него глотается. Фокус из закрытой шторки снимается (Enter не сохранит старую форму).
-var _shUntil=0,_shTail=0,_shEatAt=0,_shDown=new Set(),_shEat=new Set(),_shTaint=new Set(),_syncLoadPending=false;
+var _shUntil=0,_shTail=0,_shDown=new Set(),_shEat=new Set(),_shTaint=new Set(),_syncLoadPending=false;
 function _syncShield(){_shUntil=performance.now()+700;_shDown.forEach(function(id){_shTaint.add(id);});
   try{var a=document.activeElement;if(a&&a.blur&&a.closest&&a.closest('.sheet,.ppick,#jdOverlay,.detail'))a.blur();}catch(e){}}
 function _syncToast(m){try{if(document.querySelector('.pinpad.show')){window._syncNote=m;return;}}catch(e){}toast(m);}
@@ -2482,8 +2482,10 @@ function _syncToast(m){try{if(document.querySelector('.pinpad.show')){window._sy
   var o={capture:true,passive:false};
   window.addEventListener('pointerdown',function(e){var id=e.pointerId,n=performance.now();_shDown.add(id);_shEat.delete(id);_shTaint.delete(id);
     if(!e.isTrusted||exempt(e))return;
-    // v2.97: палец, коснувшийся в течение 0.5 с после проглоченного (тот ещё прижат), — тот же жест (пинч через конец щита): тоже глотаем
-    if(n>=_shUntil&&!(_shEat.size&&n-_shEatAt<500))return;_shEat.add(id);_shEatAt=n;kill(e);},o);
+    // v2.98: пока прижат проглоченный палец, любое новое касание — тот же жест (пинч, начатый под щитом): тоже глотаем, без срока
+    // (v2.97 ограничивала 0.5 с — медленный пинч вторым пальцем тащил и сохранял узел схемы); сброс — когда отпущены все пальцы
+    if(n>=_shUntil&&!_shEat.size)return;_shEat.add(id);kill(e);},o);
+  ['touchend','touchcancel'].forEach(function(t){window.addEventListener(t,function(e){if(!e.touches||!e.touches.length)_shEat.clear();},{capture:true,passive:true});});
   ['pointermove','pointerup','pointercancel'].forEach(function(t){window.addEventListener(t,function(e){var id=e.pointerId,end=t!=='pointermove';
     if(end)_shDown.delete(id);
     if(_shEat.has(id)){if(end){_shEat.delete(id);_shTail=performance.now()+400;}kill(e);return;}
@@ -3515,7 +3517,7 @@ document.getElementById('confirmYes').addEventListener('click',()=>{const cb=con
 document.getElementById('confirmNo').addEventListener('click',closeConfirm);
 
 // ---------- controls ----------
-window.APP_VER='v2.97';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
+window.APP_VER='v2.98';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
 function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),1600);}
 function animInOnce(id){var el=document.getElementById(id);if(!el)return;el.classList.add('animin');clearTimeout(el._aiT);el._aiT=setTimeout(function(){el.classList.remove('animin');},650);}
 document.getElementById('addBtn').addEventListener('click',addPerson);
