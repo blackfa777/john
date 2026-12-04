@@ -61,7 +61,11 @@
   var _switching = false;   // идёт _switchAccount / страница ждёт перезагрузки — никаких pull/push/входов
   function busyEditing(){
     var a=document.activeElement;
-    return !!(a && (a.tagName==='INPUT'||a.tagName==='TEXTAREA'||a.isContentEditable));
+    if(a && (a.tagName==='INPUT'||a.tagName==='TEXTAREA'||a.isContentEditable)) return true;
+    // v2.92: открыта шторка (заметка, дело, подарок, узел схемы, подтверждение…) — её обработчик держит ссылки на объекты
+    // из памяти; load() подменил бы их новыми, и запись ушла бы в старый объект (тост «сохранено», а данных нет).
+    // Облако применится после закрытия шторки (livePull: фокус/видимость/раз в минуту).
+    try{ return !!document.querySelector('.sheet.show:not(#navSheet)'); }catch(e){ return false; }
   }
 
   async function pull(initial){
@@ -159,7 +163,7 @@
       try{ localStorage.setItem(bk,bv); ok=true; }catch(e){}
       var _held={};
       if(!ok){   // копии прошлого аккаунта всё равно удаляются ниже — освободить место ими и повторить (при откате вернём)
-        ['tb.preloginBackup','tb.conflictBackup'].forEach(function(k){ try{ var v=localStorage.getItem(k); if(v!=null){ _held[k]=v; localStorage.removeItem(k); } }catch(e){} });
+        ['tb.preloginBackup','tb.conflictBackup','tb.restoreBackup'].forEach(function(k){ try{ var v=localStorage.getItem(k); if(v!=null){ _held[k]=v; localStorage.removeItem(k); } }catch(e){} });
         try{ localStorage.setItem(bk,bv); ok=true; }catch(e){}
       }
       if(!ok){   // некуда сохранить единственный экземпляр — возвращаем как было (lastUser/dirty/lastSync ещё не тронуты) и выходим
@@ -173,7 +177,7 @@
     }
     // копии прошлого аккаунта: preloginBackup предлагается кнопкой «Вернуть данные из локальной копии» → ушёл бы в новый аккаунт
     // tb.apikey — личный ключ ИИ прошлого пользователя (иначе запросы нового шли бы с его ключом)
-    ['tb.preloginBackup','tb.conflictBackup','tb.dirty','tb.lastSync','tb.locOn','tb.myFeatNow','tb.apikey'].forEach(function(k){ try{ localStorage.removeItem(k); }catch(e){} });
+    ['tb.preloginBackup','tb.conflictBackup','tb.restoreBackup','tb.sharePending','tb.dirty','tb.lastSync','tb.locOn','tb.myFeatNow','tb.apikey'].forEach(function(k){ try{ localStorage.removeItem(k); }catch(e){} });
     lastSync=null; _lastPushed=null;
     // сразу: другие вкладки (десктоп) получат событие storage и перезагрузятся; прерванное переключение
     // (закрыли приложение, пока ждём сеть) продолжится обычным входом uid без чужих данных
@@ -197,7 +201,7 @@
     // v2.89: нет правок — нечего отправлять (сворачивание/выход заливали то же самое с новой меткой: ложный конфликт на другом
     // устройстве, а без копии конфликта там стояла отправка). force — только первое состояние в пустое облако.
     // v2.91: правку могла отправить соседняя вкладка — тогда календарь команды (из памяти) публикует эта, если её память свежая
-    if(!force){ try{ if(localStorage.getItem('tb.dirty')!=='1'){ try{ publishSharedCal(); }catch(_){} return; } }catch(e){} }
+    if(!force){ try{ if(localStorage.getItem('tb.dirty')!=='1'){ if(localStorage.getItem('tb.sharePending')==='1') _pubPending(); return; } }catch(e){} }
     if(_pushing) return; // не гоняем два push параллельно
     var uid=currentUser.id, _gone=function(){ return !currentUser || currentUser.id!==uid || _switching; };   // v2.89: см. pull
     _rdSync();
@@ -263,21 +267,40 @@
       var bds=[];
       PP.forEach(function(p){ if(!p.born)return; var b=String(p.born).split('-'); if(b.length<3)return; var d=(typeof daysToBday==='function')?daysToBday(p.born):null; bds.push({nm:String(p.nm||''),born:String(p.born),days:(d==null?9999:d)}); });
       bds.sort(function(a,b){return a.days-b.days;});
-      return JSON.stringify({evs:evs.slice(0,100),bds:bds.slice(0,300),at:now});
+      return {evs:evs.slice(0,100),bds:bds.slice(0,300)};
     }catch(e){ return null; }
+  }
+  // v2.92: «публикация должна догнать» — общий для вкладок флаг: пропустила устаревшая вкладка или не дошёл upsert
+  function _sharePend(on){ try{ if(on) localStorage.setItem('tb.sharePending','1'); else localStorage.removeItem('tb.sharePending'); }catch(e){} }
+  // v2.92: догоняющая публикация (из push без правок) — только если память страницы = последняя версия облака;
+  // иначе (облако ушло дальше с другого устройства) выложили бы старый календарь поверх свежего. v2.91 публиковала на каждом
+  // сворачивании без проверки — iPhone со старой памятью затирал календарь, опубликованный Mac'ом.
+  async function _pubPending(){
+    if(!currentUser||!_ownerOK||_switching||_noSpace)return;
+    var uid=currentUser.id;
+    try{
+      var c=await client.from('app_state').select('updated_at').eq('user_id',uid).maybeSingle();
+      if(c.error||!c.data||!currentUser||currentUser.id!==uid||_switching)return;
+      _rdSync();
+      if(!_sameTs(c.data.updated_at,lastSync))return;
+      if(localStorage.getItem('tb.dirty')==='1')return;
+      await publishSharedCal();
+    }catch(e){}
   }
   async function publishSharedCal(force){
     if(!currentUser||!_ownerOK||_switching||_noSpace)return;
     var uid=currentUser.id;
     if(_teamShareNeeded===null)await _refreshShareNeeded();
-    if(!_teamShareNeeded||!currentUser||currentUser.id!==uid||_switching||!_ownerOK)return;   // v2.89: пока ждали — сменился аккаунт
-    if(window._lastSaved!==localState())return;   // v2.91: память этой вкладки устарела (данные писала другая) — опубликует свежая
-    var payload=_buildSharedCal(); if(!payload)return;
-    if(!force&&payload===_lastSharedPub)return;
+    if(!currentUser||currentUser.id!==uid||_switching||!_ownerOK)return;   // v2.89: пока ждали — сменился аккаунт
+    if(!_teamShareNeeded){ _sharePend(false); return; }
+    if(window._lastSaved!==localState()){ _sharePend(true); return; }   // v2.91: память этой вкладки устарела — опубликует свежая (v2.92: по флагу)
+    var cal=_buildSharedCal(); if(!cal)return;
+    var key=JSON.stringify(cal);   // v2.92: дедуп без метки времени (at:Date.now() в сравнении делал его бесполезным)
+    if(!force&&key===_lastSharedPub){ _sharePend(false); return; }
     try{
-      var r=await client.from('shared_cal').upsert({owner_id:uid,data:payload,updated_at:new Date().toISOString()},{onConflict:'owner_id'});
-      if(!r.error)_lastSharedPub=payload;
-    }catch(e){}
+      var r=await client.from('shared_cal').upsert({owner_id:uid,data:JSON.stringify({evs:cal.evs,bds:cal.bds,at:Date.now()}),updated_at:new Date().toISOString()},{onConflict:'owner_id'});
+      if(!r.error){ _lastSharedPub=key; _sharePend(false); } else _sharePend(true);
+    }catch(e){ _sharePend(true); }
   }
 
   /* ---------- команда: приглашения и просмотр (v1.81) ---------- */
@@ -680,12 +703,16 @@
         if(!currentUser||currentUser.id!==uid||_switching||!_ownerOK) return false;   // v2.91: ответ пришёл, когда вошёл уже другой аккаунт
         if(!r.data||!r.data.data) return false;
         var raw=(typeof r.data.data==='string')?r.data.data:JSON.stringify(r.data.data);
-        // v2.91: страховочная копия текущего — в tb.preloginBackup: её возвращает кнопка «Вернуть данные из локальной копии»
-        // (tb.conflictBackup через секунду перезаписывала отправка версией облака). Не влезла — не восстанавливаем.
-        try{var cur=localStorage.getItem(STORE_KEY);if(cur&&cur.length>200&&cur!==raw)localStorage.setItem('tb.preloginBackup',JSON.stringify({at:Date.now(),data:cur}));}catch(e){return false;}
+        // v2.92: страховочная копия текущего — в СВОЙ ключ tb.restoreBackup (v2.91 писала в tb.preloginBackup и затирала
+        // единственную копию данных до первого входа; tb.conflictBackup через секунду перезаписывала отправка). Её возвращает
+        // кнопка «Вернуть данные из локальной копии». Не влезла — не восстанавливаем; не записались данные — ключ как был.
+        var _rb0=null; try{ _rb0=localStorage.getItem('tb.restoreBackup'); }catch(e){}
+        try{var cur=localStorage.getItem(STORE_KEY);if(cur&&cur.length>200&&cur!==raw)localStorage.setItem('tb.restoreBackup',JSON.stringify({at:Date.now(),data:cur}));}catch(e){return false;}
         var _dw=null; try{ _dw=localStorage.getItem('tb.dirty'); }catch(e){}
         try{ localStorage.setItem('tb.dirty','1'); localStorage.setItem(STORE_KEY,raw); }   // метка — до данных (как save())
-        catch(e){ if(_dw!=='1'){ try{ localStorage.removeItem('tb.dirty'); }catch(_){} } return false; }
+        catch(e){ if(_dw!=='1'){ try{ localStorage.removeItem('tb.dirty'); }catch(_){} }
+          try{ localStorage.removeItem('tb.restoreBackup'); if(_rb0!=null) localStorage.setItem('tb.restoreBackup',_rb0); }catch(_){}
+          return false; }
         try{window._lastSaved=raw;}catch(e){}
         _lastPushed=null;
         if(typeof load==='function')load();

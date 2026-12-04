@@ -2450,9 +2450,12 @@ function load(){
 }
 // v2.91: load() заменяет все объекты новыми (приём облака, перечитывание) — открытая схема и узел в редакторе указывали бы
 // на старые, и правки на схеме молча не сохранялись. Переводим ссылки на новые объекты по id.
-function _reattachOpen(){try{if(!curBoard)return;const nb=boards.find(b=>b.id===curBoard.id);if(!nb)return;curBoard=nb;
+function _reattachOpen(){try{if(tlPerson){const np=people.find(q=>q.id===tlPerson.id);if(np){tlPerson=np;if(document.getElementById('tline').classList.contains('show')){tlEvents=buildTimeline(np);renderTimeline();}}}}catch(e){}
+  try{if(!curBoard)return;const bc=document.getElementById('boardCanvas'),open=bc&&bc.classList.contains('show');const nb=boards.find(b=>b.id===curBoard.id);
+  if(!nb){if(open){bEditNode=null;closeBoardSheets();setTimeout(function(){if(curBoard&&!boards.find(b=>b.id===curBoard.id)){closeBoard();toast('Схема удалена на другом устройстве');}},0);}return;}
+  curBoard=nb;
   if(bEditNode){const nn=(nb.nodes||[]).find(n=>n.id===bEditNode.id);if(nn)bEditNode=nn;}
-  const bc=document.getElementById('boardCanvas');if(bc&&bc.classList.contains('show'))bcRender();}catch(e){}}
+  if(open)bcRender();}catch(e){}}
 var _lastSaved=null,_quotaWarned=false;
 function save(){
   if(window._johnNoSave)return false; // v2.84: идёт смена аккаунта (auth.js _switchAccount) — чужое состояние в памяти не записывать
@@ -3477,7 +3480,7 @@ document.getElementById('confirmYes').addEventListener('click',()=>{const cb=con
 document.getElementById('confirmNo').addEventListener('click',closeConfirm);
 
 // ---------- controls ----------
-window.APP_VER='v2.91';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
+window.APP_VER='v2.92';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
 function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),1600);}
 function animInOnce(id){var el=document.getElementById(id);if(!el)return;el.classList.add('animin');clearTimeout(el._aiT);el._aiT=setTimeout(function(){el.classList.remove('animin');},650);}
 document.getElementById('addBtn').addEventListener('click',addPerson);
@@ -3552,14 +3555,18 @@ function _syncSetInfo(){
     if(!b)ed.textContent='резервных копий ещё не было';
     else{var days=Math.floor((Date.now()-b)/86400000);ed.textContent='последняя копия: '+(days<1?'сегодня':days+' '+_plu(days,'день','дня','дней')+' назад');ed.style.color=days>7?'#e0a72e':'';}}
   var pr=document.getElementById('preloginRestore');
-  if(pr){var bk=null;try{bk=JSON.parse(localStorage.getItem('tb.preloginBackup')||'null');}catch(e){}
+  if(pr){var bk=(_localCopy()||{}).bk;
     pr.style.display=bk?'':'none';
     if(bk){var pd2=document.getElementById('preloginDesc');if(pd2)pd2.textContent='сохранена '+fmtDate(bk.at)+' '+fmtClock(bk.at);}}
   var ft=document.getElementById('setFoot');
   if(ft){var kb=0;try{kb=Math.round((localStorage.getItem(STORE_KEY)||'').length/1024);}catch(e){}
     ft.textContent='John '+(window.APP_VER||'')+' · данные: '+kb+' КБ · офлайн на устройстве';}
 }
-(function(){var b=document.getElementById('preloginRestore');if(!b)return;b.addEventListener('click',function(){var bk=null;try{bk=JSON.parse(localStorage.getItem('tb.preloginBackup')||'null');}catch(e){}if(!bk){toast('Копии нет');return;}uiConfirm('Вернуть данные из локальной копии? Текущее состояние будет заменено (и синхронизировано в облако).',function(){var ok=false,_dw=null;try{_dw=localStorage.getItem('tb.dirty');localStorage.setItem('tb.dirty','1');localStorage.setItem(STORE_KEY,bk.data);ok=true;}catch(e){if(_dw!=='1'){try{localStorage.removeItem('tb.dirty');}catch(_){}}}if(!ok){toast('⚠ Не удалось — хранилище переполнено');return;}load();renderAll();toast('Локальная копия восстановлена');});});})();
+// v2.92: копий две — tb.preloginBackup (до первого входа) и tb.restoreBackup (до восстановления дневной копии); кнопка
+// предлагает более свежую, использованная копия восстановления удаляется (тогда снова видна копия до входа)
+function _localCopy(){var a=null,r=null;try{a=JSON.parse(localStorage.getItem('tb.preloginBackup')||'null');}catch(e){}try{r=JSON.parse(localStorage.getItem('tb.restoreBackup')||'null');}catch(e){}
+  if(r&&r.data&&(!a||!a.data||(r.at||0)>=(a.at||0)))return{k:'tb.restoreBackup',bk:r};return (a&&a.data)?{k:'tb.preloginBackup',bk:a}:null;}
+(function(){var b=document.getElementById('preloginRestore');if(!b)return;b.addEventListener('click',function(){var lc=_localCopy(),bk=lc&&lc.bk;if(!bk){toast('Копии нет');return;}uiConfirm('Вернуть данные из локальной копии? Текущее состояние будет заменено (и синхронизировано в облако).',function(){var ok=false,_dw=null;try{_dw=localStorage.getItem('tb.dirty');localStorage.setItem('tb.dirty','1');localStorage.setItem(STORE_KEY,bk.data);ok=true;}catch(e){if(_dw!=='1'){try{localStorage.removeItem('tb.dirty');}catch(_){}}}if(!ok){toast('⚠ Не удалось — хранилище переполнено');return;}if(lc.k==='tb.restoreBackup'){try{localStorage.removeItem('tb.restoreBackup');}catch(e){}}load();renderAll();toast('Локальная копия восстановлена');});});})();
 (function(){var ss=document.getElementById('settingsSheet');if(!ss)return;ss.addEventListener('click',function(e){var row=e.target.closest('.srow.tog');if(!row||e.target.closest('.sw'))return;var sw=row.querySelector('.sw');if(sw)sw.click();});})();
 function closeSettings(){if(settingsSheet.classList.contains('show')){settingsSheet.classList.remove('show');unlockScroll();}}
 (function(){var b=document.getElementById('setBurger');if(b)b.addEventListener('click',function(){ if(window._featSet){closeSettings();goHome();} else openNav(); });})();
@@ -5004,12 +5011,13 @@ function deleteCurBoard(){if(!curBoard)return;const id=curBoard.id;boards=boards
     else{mode='pan';oox=bcOff.x;ooy=bcOff.y;}
   });
   wrap.addEventListener('pointermove',e=>{
+    if(!curBoard)return;
     if(pts.has(e.pointerId))pts.set(e.pointerId,{x:e.clientX,y:e.clientY});
     if(pinch&&pts.size>=2){const a=[...pts.values()];const R=wrect();const d=Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y)||1;const m={x:(a[0].x+a[1].x)/2-R.left,y:(a[0].y+a[1].y)/2-R.top};let ns=pinch.s0*(d/pinch.d0);ns=Math.max(0.3,Math.min(3,ns));const sp={x:(pinch.m0.x-pinch.o0.x)/pinch.s0,y:(pinch.m0.y-pinch.o0.y)/pinch.s0};bcScale=ns;bcOff.x=m.x-ns*sp.x;bcOff.y=m.y-ns*sp.y;bcApplyTransform();return;}
     if(mode==='marquee'){const R=wrect();moved=Math.max(moved,Math.abs(e.clientX-sx)+Math.abs(e.clientY-sy));const cx=(e.clientX-R.left-bcOff.x)/bcScale,cy=(e.clientY-R.top-bcOff.y)/bcScale;const x0=Math.min(marqStart.x,cx),y0=Math.min(marqStart.y,cy),w=Math.abs(cx-marqStart.x),h=Math.abs(cy-marqStart.y);const me=marqEl();if(me){me.style.left=x0+'px';me.style.top=y0+'px';me.style.width=w+'px';me.style.height=h+'px';}bcSel=new Set();(curBoard.nodes||[]).forEach(n=>{const s=bcNodeSize(n);if(n.x<x0+w&&n.x+s.w>x0&&n.y<y0+h&&n.y+s.h>y0)bcSel.add(n.id);});document.querySelectorAll('#bcNodes .bnode').forEach(el=>el.classList.toggle('bsel',bcSel.has(el.dataset.node)));return;}
     if(mode==='multidrag'||mode==='selnode'){const dx=e.clientX-sx,dy=e.clientY-sy;moved=Math.max(moved,Math.abs(dx)+Math.abs(dy));if(moved>4&&grp){grp.forEach(id=>{const n=curBoard.nodes.find(x=>x.id===id);if(n&&grpStart[id]){n.x=Math.round(grpStart[id].x+dx/bcScale);n.y=Math.round(grpStart[id].y+dy/bcScale);const el=document.querySelector('.bnode[data-node="'+id+'"]');if(el){el.style.left=n.x+'px';el.style.top=n.y+'px';}}});bcDrawEdges();}return;}
     if(!mode)return;const dx=e.clientX-sx,dy=e.clientY-sy;moved=Math.max(moved,Math.abs(dx)+Math.abs(dy));
-    if(mode==='node'&&dragNode){dragNode.x=Math.round(onx+dx/bcScale);dragNode.y=Math.round(ony+dy/bcScale);if(dragEl){dragEl.style.left=dragNode.x+'px';dragEl.style.top=dragNode.y+'px';}bcDrawEdges();}
+    if(mode==='node'&&dragNode){const _n=(curBoard.nodes||[]).find(x=>x.id===dN);if(_n&&_n!==dragNode){dragNode=_n;dragEl=document.querySelector('.bnode[data-node="'+dN+'"]')||dragEl;}dragNode.x=Math.round(onx+dx/bcScale);dragNode.y=Math.round(ony+dy/bcScale);if(dragEl){dragEl.style.left=dragNode.x+'px';dragEl.style.top=dragNode.y+'px';}bcDrawEdges();}
     else if(mode==='pan'){bcOff.x=oox+dx;bcOff.y=ooy+dy;bcApplyTransform();}
   });
   function release(e){
