@@ -38,7 +38,11 @@
 
   var lastSync = null;                    // updated_at облачной версии, которую мы уже применили/записали
   try{ lastSync = localStorage.getItem('tb.lastSync'); }catch(e){}
-  function _stampSync(s){ lastSync=s; try{ localStorage.setItem('tb.lastSync', s); }catch(e){} }
+  var _stampFail=false;
+  function _stampSync(s){ lastSync=s; _stampFail=false; try{ localStorage.setItem('tb.lastSync', s); }catch(e){ _stampFail=true; } }
+  // v2.90: tb.lastSync общий для вкладок десктопа (соседняя могла отправить/принять) — перед сверкой перечитываем.
+  // Не записался (нет места) — верим памяти: иначе старая метка дала бы ложный конфликт.
+  function _rdSync(){ if(_stampFail) return; try{ lastSync=localStorage.getItem('tb.lastSync'); }catch(e){} }
   // v2.85: PostgREST отдаёт timestamptz как '…T10:00:00.28+00:00', а push штампует toISOString() '…T10:00:00.280Z' —
   // строки не совпадают никогда, сравнивать только моменты времени (иначе ложные конфликты и затёртый conflictBackup)
   function _sameTs(a,b){ if(!a||!b) return false; var x=Date.parse(a), y=Date.parse(b); return !isNaN(x) && x===y; }
@@ -65,6 +69,7 @@
     // v2.89: ответ мог прийти, когда вошёл уже другой аккаунт (выход A и вход B на той же странице) — тогда ничего не применяем:
     // иначе данные A записывались с tb.lastUser=B и уходили в облако B
     var uid=currentUser.id, _gone=function(){ return !currentUser || currentUser.id!==uid || _switching; };
+    _rdSync();
     if(!_ownerOK) initial=true;   // владение ещё не подтверждено (напр. первый запрос упал) — сверяемся как при входе
     try{
       if(initial){
@@ -80,12 +85,17 @@
         }
         try{ if(localStorage.getItem('tb.dirty')==='1' && lastSync){ await push(); if(!_gone()){ try{localStorage.setItem('tb.lastUser',uid);}catch(e){} } return; } }catch(e){}
       }
-      var _seq=_pushSeq;
+      var _seq=_pushSeq, _ls0=lastSync;
       var res = await client.from('app_state').select('data,updated_at').eq('user_id', uid).maybeSingle();
       if(_gone()) return;
       if(res.error){ console.warn('[auth] pull', res.error.message); return; }
-      if(_seq!==_pushSeq) return;   // v2.89: пока ждали ответ, ушла наша отправка — снимок старее её (откатил бы правку); сверится следующий pull
+      // v2.89/2.90: пока ждали ответ, прошла отправка (наша или соседней вкладки — метка сменилась) или она ещё идёт —
+      // снимок может быть старее её и откатил бы правку; сверится следующий pull
+      _rdSync();
+      if(_seq!==_pushSeq || _pushing || lastSync!==_ls0) return;
       if(res.data && res.data.data){
+        // v2.90: правку, сделанную, пока шёл первый запрос (экран уже доступен), — отправить, а не затереть облаком
+        if(initial){ try{ if(_ownerOK && lastSync && localStorage.getItem('tb.dirty')==='1'){ push(); return; } }catch(e){} }
         var stamp = res.data.updated_at || '';
         if(!initial){
           if(syncTimer) return;                   // отправка уже запланирована
@@ -104,9 +114,8 @@
           if(!_bkOk){ _noSpace=true; _ownerOK=false; console.warn('[auth] pull: нет места для копии несинхронизированного'); _noSpaceToast('⚠ Нет места в памяти устройства — данные аккаунта не загружены'); return; }
         }
         if(raw===localState()){   // содержимое совпадает — только отметим версию
-          _stampSync(stamp); _lastPushed=raw; _ownerOK=true; try{ localStorage.setItem('tb.lastUser',uid); }catch(e){}   // v2.89: _lastPushed — иначе сворачивание заново заливало то же самое
-          if(window._lastSaved!=null && window._lastSaved!==raw){ window._lastSaved=raw; if(typeof load==='function') load(); if(typeof renderAll==='function') renderAll(); }   // память этой вкладки отстала (писала другая)
-          return; }
+          _stampSync(stamp); _lastPushed=raw; _ownerOK=true; try{ localStorage.setItem('tb.lastUser',uid); }catch(e){}
+          return; }   // v2.90: память отставшей вкладки здесь НЕ перечитываем (load() под открытым редактором терял правки) — её ловит save() в index.html
         var _wrote=false; try{ localStorage.setItem(STORE_KEY, raw); _wrote=true; }catch(e){}
         if(!_wrote){   // не влезло — версию не штампуем, владение снимаем (следующий pull сверится заново)
           _noSpace=true; _ownerOK=false;
@@ -190,12 +199,11 @@
     if(!force){ try{ if(localStorage.getItem('tb.dirty')!=='1') return; }catch(e){} }
     if(_pushing) return; // не гоняем два push параллельно
     var uid=currentUser.id, _gone=function(){ return !currentUser || currentUser.id!==uid || _switching; };   // v2.89: см. pull
+    _rdSync();
     var payload = localState();
     if(payload==null) return;
-    if(payload===_lastPushed){
-      if(localState()===payload){ try{ localStorage.removeItem('tb.dirty'); }catch(e){} } // уже в облаке
-      return;
-    }
+    // v2.90: без пропуска «payload===_lastPushed → уже в облаке»: облако могло уйти дальше (потерянный ответ отправки,
+    // отправка соседней вкладки), и откат правки к прежнему значению не уходил. dirty есть — отправляем.
     _pushing=true;
     try{
       // конфликт: облако менялось после нашей последней синхронизации (другое устройство)?
@@ -702,17 +710,6 @@
     location.reload();
   }catch(_){} });
 
-  // v2.89, десктоп: другая вкладка того же аккаунта записала данные — подхватить их в память этой. Иначе её следующая правка
-  // молча затирала чужую: память вкладки старая, а версия в localStorage уже отмечена как синхронизированная. Пока печатают — позже.
-  var _tabT=null;
-  function _syncFromOtherTab(){ try{
-    if(_switching || window._johnNoSave) return;
-    var v=localState(); if(!v || v===window._lastSaved) return;
-    if(busyEditing()){ clearTimeout(_tabT); _tabT=setTimeout(_syncFromOtherTab,1500); return; }
-    window._lastSaved=v; if(typeof load==='function') load(); if(typeof renderAll==='function') renderAll();
-  }catch(e){} }
-  window.addEventListener('storage', function(e){ if(e && e.key===STORE_KEY && e.newValue) _syncFromOtherTab(); });
-
   // Живая синхронизация: подтягиваем облако при возврате в приложение и раз в минуту фоном.
   var lastPullAt = 0;
   function livePull(){ if(!currentUser) return; var now=Date.now(); if(now-lastPullAt<8000) return; lastPullAt=now; pull(); }
@@ -919,6 +916,10 @@
   // наружу — для кнопок в настройках, если понадобится
   window.johnAuth = { logout:doLogout, del:doDelete, reset:doReset, user:function(){ return currentUser; }, get client(){ return client; } };
 
+  // v2.90, десктоп: пока грузились leaflet/maplibre/supabase.js (до этого скрипта), другая вкладка могла переписать
+  // хранилище (смена аккаунта, своя правка) — память этой страницы тогда устарела. Перечитываем один раз сейчас:
+  // редакторов ещё нет. Позже устаревшую память ловит save() в index.html (не пишет, перезагружает страницу).
+  try{ if(typeof load==='function' && window._lastSaved!==localState()){ load(); if(typeof renderAll==='function') renderAll(); } }catch(e){}
   function start(){ wire(); refreshSession(); }
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded', start);
   else start();

@@ -2427,9 +2427,10 @@ function migratePeople(){
 function _seqFrom(arr){var mx=0;(arr||[]).forEach(function(o){var v=parseInt(String(o&&o.id||'').slice(1),10);if(!isNaN(v)&&v>mx)mx=v;});return mx+1;}
 function _plu(n,a,b,c){var x=Math.abs(n)%100,d=x%10;if(x>10&&x<20)return c;if(d>1&&d<5)return b;if(d===1)return a;return c;}
 function load(){
+  try{_lastSaved=localStorage.getItem(STORE_KEY);}catch(e){}   // v2.90: на каком состоянии хранилища стоит память страницы (см. save)
   try{const raw=localStorage.getItem(STORE_KEY);if(raw){const d=JSON.parse(raw);
     if(d.projects&&Array.isArray(d.people)){
-      try{if(!localStorage.getItem('tb.lastSync')){const n0=d.people.length;d.people=d.people.filter(p=>!_oldSeedP(p));if(d.people.length!==n0)localStorage.setItem(STORE_KEY,JSON.stringify(d));}}catch(e){}
+      try{if(!localStorage.getItem('tb.lastSync')){const n0=d.people.length;d.people=d.people.filter(p=>!_oldSeedP(p));if(d.people.length!==n0){const s2=JSON.stringify(d);localStorage.setItem(STORE_KEY,s2);_lastSaved=s2;}}}catch(e){}
       projects=d.projects;people=d.people; // v2.85: пустая картотека — тоже данные (иначе seed() терял встречи/дела)
       spheres=(d.spheres&&d.spheres.length)?d.spheres:SEED_LIFE.map(s=>({id:s.id,nm:s.nm,col:s.col}));
       coproj=Array.isArray(d.coproj)?d.coproj:[];
@@ -2451,11 +2452,16 @@ var _lastSaved=null,_quotaWarned=false;
 function save(){
   if(window._johnNoSave)return false; // v2.84: идёт смена аккаунта (auth.js _switchAccount) — чужое состояние в памяти не записывать
   var s;try{s=JSON.stringify({projects,spheres,coproj,people,seq:_seq,pseq:_pseq,pcolor:_pcolor,sseq:_sseq,scolor:_scolor,cseq:_cseq,ccolor:_ccolor,ui:{dense:ui.dense,sort:ui.sort,remNight:ui.remNight,remMorning:ui.remMorning,notifSeen:ui.notifSeen,lockResume:ui.lockResume},sumLog,meetings,mseq:_mseq,tasks,tseq:_tseq,taskLog,boards,bseq:_bseq,secCmds,secKey,statuses:STATUSES,clr1:1});}catch(e){return;}
-  if(_lastSaved===null){try{_lastSaved=localStorage.getItem(STORE_KEY);}catch(e){}}
   if(s===_lastSaved)return false; // ничего не менялось — не трогаем хранилище, синк и уведомления
-  try{localStorage.setItem(STORE_KEY,s);_lastSaved=s;try{localStorage.setItem('tb.dirty','1');}catch(_){}}
+  // v2.90: хранилище с момента load()/прошлой записи изменила ДРУГАЯ вкладка (или смена аккаунта в ней) — память этой
+  // страницы устарела: запись затёрла бы чужую правку (или ушла бы в чужой аккаунт). Не пишем — перезагружаемся.
+  var cur;try{cur=localStorage.getItem(STORE_KEY);}catch(e){cur=_lastSaved;}
+  if(cur!==_lastSaved){try{sessionStorage.setItem('tb.tabNote','1');}catch(_){}try{location.reload();}catch(_){}return false;}
+  // v2.90: метка правки — ДО данных: данные без метки не ушли бы в облако (отправка идёт только при tb.dirty)
+  try{localStorage.setItem('tb.dirty','1');localStorage.setItem(STORE_KEY,s);_lastSaved=s;}
   catch(e){if(!_quotaWarned){_quotaWarned=true;try{toast('⚠ Данные не сохраняются — хранилище переполнено. Сделай экспорт!');}catch(_){}}return false;}
   if(typeof scheduleNativeSoon==='function')scheduleNativeSoon();return true;}
+setTimeout(function(){try{if(sessionStorage.getItem('tb.tabNote')){sessionStorage.removeItem('tb.tabNote');toast('Данные изменились в другой вкладке — страница обновлена. Повторите последнее действие');}}catch(e){}},1500);
 function touch(p){if(p){p.updated=Date.now();lastChanged=p.id;}}
 function projById(id){return projects.find(p=>p.id===id);}
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
@@ -3464,7 +3470,7 @@ document.getElementById('confirmYes').addEventListener('click',()=>{const cb=con
 document.getElementById('confirmNo').addEventListener('click',closeConfirm);
 
 // ---------- controls ----------
-window.APP_VER='v2.89';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
+window.APP_VER='v2.90';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
 function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),1600);}
 function animInOnce(id){var el=document.getElementById(id);if(!el)return;el.classList.add('animin');clearTimeout(el._aiT);el._aiT=setTimeout(function(){el.classList.remove('animin');},650);}
 document.getElementById('addBtn').addEventListener('click',addPerson);
@@ -3546,7 +3552,7 @@ function _syncSetInfo(){
   if(ft){var kb=0;try{kb=Math.round((localStorage.getItem(STORE_KEY)||'').length/1024);}catch(e){}
     ft.textContent='John '+(window.APP_VER||'')+' · данные: '+kb+' КБ · офлайн на устройстве';}
 }
-(function(){var b=document.getElementById('preloginRestore');if(!b)return;b.addEventListener('click',function(){var bk=null;try{bk=JSON.parse(localStorage.getItem('tb.preloginBackup')||'null');}catch(e){}if(!bk){toast('Копии нет');return;}uiConfirm('Вернуть данные из локальной копии? Текущее состояние будет заменено (и синхронизировано в облако).',function(){try{localStorage.setItem(STORE_KEY,bk.data);}catch(e){}load();renderAll();toast('Локальная копия восстановлена');});});})();
+(function(){var b=document.getElementById('preloginRestore');if(!b)return;b.addEventListener('click',function(){var bk=null;try{bk=JSON.parse(localStorage.getItem('tb.preloginBackup')||'null');}catch(e){}if(!bk){toast('Копии нет');return;}uiConfirm('Вернуть данные из локальной копии? Текущее состояние будет заменено (и синхронизировано в облако).',function(){try{localStorage.setItem('tb.dirty','1');localStorage.setItem(STORE_KEY,bk.data);}catch(e){}load();renderAll();toast('Локальная копия восстановлена');});});})();
 (function(){var ss=document.getElementById('settingsSheet');if(!ss)return;ss.addEventListener('click',function(e){var row=e.target.closest('.srow.tog');if(!row||e.target.closest('.sw'))return;var sw=row.querySelector('.sw');if(sw)sw.click();});})();
 function closeSettings(){if(settingsSheet.classList.contains('show')){settingsSheet.classList.remove('show');unlockScroll();}}
 (function(){var b=document.getElementById('setBurger');if(b)b.addEventListener('click',function(){ if(window._featSet){closeSettings();goHome();} else openNav(); });})();
