@@ -45,10 +45,12 @@
   function _hasContent(raw){   // есть ли в состоянии что-то пользовательское (пустой seed v2.85 — нет)
     try{ var d=JSON.parse(raw); return ['people','meetings','tasks','boards','coproj','secCmds'].some(function(k){ return Array.isArray(d[k]) && d[k].length; }); }
     catch(e){ return !!raw; } }
-  // v2.87: нет места под данные аккаунта (QuotaExceeded). Копии в localStorage НЕ удаляем: это могут быть единственные
-  // экземпляры неотправленных данных, а данные аккаунта и так лежат в облаке. Вместо этого до перезагрузки страницы —
-  // ни владения, ни отправки (иначе старый/пустой экран ушёл бы поверх облака), повтор загрузки не чаще раза в 10 минут.
-  var _noSpace=false, _noSpaceAt=0, _noSpaceWarned=false;
+  // v2.88: нет места под данные аккаунта (QuotaExceeded). Копии в localStorage НЕ удаляем (могут быть единственным экземпляром
+  // неотправленного; данные аккаунта и так в облаке). Облако не применилось → _noSpace (только для этой страницы: тост один раз,
+  // дневная копия/календарь молчат). Главная защита — в push(): поверх изменившегося облака отправляем, только сохранив его копию,
+  // поэтому старый экран не затрёт облако ни после перезагрузки, ни из другой вкладки. Флаг сбрасывается при входе/выходе.
+  var _noSpace=false, _noSpaceWarned=false;
+  function _noSpaceToast(m){ if(_noSpaceWarned) return; _noSpaceWarned=true; try{ if(typeof toast==='function') toast(m); }catch(e){} }
   // v2.84: «локальные данные принадлежат текущему аккаунту» подтверждено. Пока false — НИЧЕГО не отправляем в облако
   // (app_state, дневная копия, общий календарь): на устройстве могут лежать данные прошлого пользователя (случай dan, 14.09).
   var _ownerOK = false;
@@ -60,7 +62,6 @@
 
   async function pull(initial){
     if(!currentUser || _switching) return;
-    if(_noSpace && Date.now()-_noSpaceAt<600000) return;
     if(!_ownerOK) initial=true;   // владение ещё не подтверждено (напр. первый запрос упал) — сверяемся как при входе
     try{
       if(initial){
@@ -88,15 +89,20 @@
           if(busyEditing()) return;               // юзер печатает — облако поверх не применяем
           if(_sameTs(stamp,lastSync)) return;     // облако не менялось с прошлого раза
         }
-        // страховка: при входе, перед первой перезаписью облаком, сохраняем локальную копию
-        if(initial){ try{ var cur=localStorage.getItem(STORE_KEY); if(cur && cur.length>200 && _hasContent(cur)) localStorage.setItem('tb.preloginBackup', JSON.stringify({at:Date.now(),data:cur})); }catch(e){} }
         var raw = (typeof res.data.data==='string') ? res.data.data : JSON.stringify(res.data.data);
+        // страховка перед перезаписью облаком: копия нужна только НЕСИНХРОНИЗИРОВАННОМУ (dirty / ни разу не синхронизировано) —
+        // синхронизированное = прошлая версия облака (v2.88: лишняя копия своих же данных забивала память). Не влезла — облако не применяем.
+        var cur=null, uns=false; try{ cur=localStorage.getItem(STORE_KEY); uns=!!(cur && cur!==raw && cur.length>200 && _hasContent(cur) && (localStorage.getItem('tb.dirty')==='1' || !lastSync)); }catch(e){}
+        if(uns){
+          var _bkOk=false; try{ localStorage.setItem('tb.preloginBackup', JSON.stringify({at:Date.now(),data:cur})); _bkOk=true; }catch(e){}
+          if(!_bkOk){ _noSpace=true; _ownerOK=false; console.warn('[auth] pull: нет места для копии несинхронизированного'); _noSpaceToast('⚠ Нет места в памяти устройства — данные аккаунта не загружены'); return; }
+        }
         if(raw===localState()){ _stampSync(stamp); _ownerOK=true; try{ localStorage.setItem('tb.lastUser',currentUser.id); }catch(e){} return; }   // содержимое совпадает — только отметим версию
         var _wrote=false; try{ localStorage.setItem(STORE_KEY, raw); _wrote=true; }catch(e){}
-        if(!_wrote){   // не влезло — версию не штампуем, владение и отправку снимаем (см. _noSpace)
-          _noSpace=true; _noSpaceAt=Date.now(); _ownerOK=false;
+        if(!_wrote){   // не влезло — версию не штампуем, владение снимаем (следующий pull сверится заново)
+          _noSpace=true; _ownerOK=false;
           console.warn('[auth] pull: нет места для данных аккаунта');
-          if(!_noSpaceWarned){ _noSpaceWarned=true; try{ if(typeof toast==='function') toast('⚠ Нет места в памяти устройства — данные аккаунта не загружены, отправка в облако остановлена'); }catch(e){} }
+          _noSpaceToast('⚠ Нет места в памяти устройства — данные аккаунта не загружены');
           return;
         }
         _noSpace=false;
@@ -133,12 +139,14 @@
     if(need){   // слот на каждого прошлого пользователя; другие слоты не трогаем никогда
       var bk='tb.prevUserBackup.'+(prevUser||'unknown'), bv=JSON.stringify({at:Date.now(),user:prevUser||null,data:cur}), ok=false;
       try{ localStorage.setItem(bk,bv); ok=true; }catch(e){}
-      if(!ok){   // копии прошлого аккаунта всё равно удаляются ниже — освободить место ими и повторить
-        ['tb.preloginBackup','tb.conflictBackup'].forEach(function(k){ try{ localStorage.removeItem(k); }catch(e){} });
+      var _held={};
+      if(!ok){   // копии прошлого аккаунта всё равно удаляются ниже — освободить место ими и повторить (при откате вернём)
+        ['tb.preloginBackup','tb.conflictBackup'].forEach(function(k){ try{ var v=localStorage.getItem(k); if(v!=null){ _held[k]=v; localStorage.removeItem(k); } }catch(e){} });
         try{ localStorage.setItem(bk,bv); ok=true; }catch(e){}
       }
       if(!ok){   // некуда сохранить единственный экземпляр — возвращаем как было (lastUser/dirty/lastSync ещё не тронуты) и выходим
         try{ localStorage.setItem(STORE_KEY, cur); }catch(e){}
+        Object.keys(_held).forEach(function(k){ try{ localStorage.setItem(k,_held[k]); }catch(e){} });
         await _signOutHard(); currentUser=null; _switching=false; window._johnNoSave=false;
         try{ updateAccountUI(); }catch(e){} showGate();
         setMsg('Нет места в памяти устройства для неотправленных данных прошлого аккаунта. Войдите прежним аккаунтом — они уйдут в его облако — или освободите место.', true);
@@ -167,7 +175,7 @@
 
   var _lastPushed=null,_pushing=false;
   async function push(){
-    if(!currentUser || !_ownerOK || _switching || _noSpace) return;   // v2.84: пока не подтверждено, что локальные данные — этого аккаунта
+    if(!currentUser || !_ownerOK || _switching) return;   // v2.84: пока не подтверждено, что локальные данные — этого аккаунта
     if(_pushing) return; // не гоняем два push параллельно
     var payload = localState();
     if(payload==null) return;
@@ -178,16 +186,19 @@
     _pushing=true;
     try{
       // конфликт: облако менялось после нашей последней синхронизации (другое устройство)?
-      try{
-        var chk = await client.from('app_state').select('updated_at').eq('user_id', currentUser.id).maybeSingle();
-        if(!chk.error && chk.data && chk.data.updated_at && !_sameTs(chk.data.updated_at,lastSync)){
-          var full = await client.from('app_state').select('data').eq('user_id', currentUser.id).maybeSingle();
-          if(!full.error && full.data && full.data.data){
-            var rw=(typeof full.data.data==='string')?full.data.data:JSON.stringify(full.data.data);
-            if(rw && rw.length>200 && rw!==_lastPushed && rw!==payload) localStorage.setItem('tb.conflictBackup', JSON.stringify({at:Date.now(),data:rw}));
-          }
+      // v2.88: чужую версию затираем, ТОЛЬКО сохранив её в tb.conflictBackup; не вышло (нет сети/места) — не отправляем
+      // (dirty остаётся, повторим позже). Иначе старый экран (облако не влезло/не применилось) молча уничтожал новую версию.
+      var chk = await client.from('app_state').select('updated_at').eq('user_id', currentUser.id).maybeSingle();
+      if(chk.error) return;
+      if(chk.data && chk.data.updated_at && !_sameTs(chk.data.updated_at,lastSync)){
+        var full = await client.from('app_state').select('data').eq('user_id', currentUser.id).maybeSingle();
+        if(full.error) return;
+        var rw=(full.data && full.data.data)?((typeof full.data.data==='string')?full.data.data:JSON.stringify(full.data.data)):null;
+        if(rw && rw.length>200 && rw!==_lastPushed && rw!==payload && _hasContent(rw)){
+          var _cOk=false; try{ localStorage.setItem('tb.conflictBackup', JSON.stringify({at:Date.now(),data:rw})); _cOk=true; }catch(e){}
+          if(!_cOk){ console.warn('[auth] push: нет места для копии версии облака — отправка отложена'); _noSpaceToast('⚠ Нет места в памяти устройства — отправка в облако остановлена'); return; }
         }
-      }catch(e){}
+      }
       var stamp = new Date().toISOString();
       var res = await client.from('app_state').upsert(
         { user_id: currentUser.id, data: payload, updated_at: stamp },
@@ -229,7 +240,7 @@
     }catch(e){ return null; }
   }
   async function publishSharedCal(force){
-    if(!currentUser||!_ownerOK||_switching)return;
+    if(!currentUser||!_ownerOK||_switching||_noSpace)return;
     if(_teamShareNeeded===null)await _refreshShareNeeded();
     if(!_teamShareNeeded)return;
     var payload=_buildSharedCal(); if(!payload)return;
@@ -614,7 +625,7 @@
   var BK_HOUR=9, _bkBusy=false, _bkLastCheck=0;
   function _bkDueTs(){ var d=new Date(); d.setHours(BK_HOUR,0,0,0); if(Date.now()<d.getTime()) d.setDate(d.getDate()-1); return d.getTime(); }
   async function dailyBackupTick(){
-    if(!currentUser||!_ownerOK||_switching||_bkBusy) return;
+    if(!currentUser||!_ownerOK||_switching||_noSpace||_bkBusy) return;
     var now=Date.now(); if(now-_bkLastCheck<15*60*1000) return; _bkLastCheck=now; // проверяем не чаще раза в 15 минут
     _bkBusy=true;
     try{
@@ -697,7 +708,7 @@
       if(pt||lt) await client.rpc('release_device_tokens',{p_push:pt||null,p_loc:lt||null});
     }catch(e){}
   }
-  async function onAuthed(){ _applyCachedFeatures(); hideGate(); updateAccountUI(); await pull(true); try{dailyBackupTick();}catch(e){} try{setTimeout(checkTeamInvites,1200);}catch(e){} try{_refreshShareNeeded().then(function(){publishSharedCal();});}catch(e){} try{applyMyFeatures();}catch(e){} try{loadHelpOwners();}catch(e){} try{ if(typeof window.johnMergeGiftActs==='function') setTimeout(window.johnMergeGiftActs,2500); }catch(e){} try{ setTimeout(function(){ if(window.johnFirstRunPerms)window.johnFirstRunPerms(); },1500); }catch(e){} try{ setTimeout(function(){ if(window.johnPush&&johnPush.register)johnPush.register(); },1800); }catch(e){} try{ setTimeout(_releaseDeviceTokens,1200); }catch(e){} try{ setTimeout(function(){ try{ if(localStorage.getItem('tb.locOn')==='1'&&window.johnLoc)johnLoc.start(); }catch(e){} },2200); }catch(e){} }
+  async function onAuthed(){ _noSpace=false; _noSpaceWarned=false; _applyCachedFeatures(); hideGate(); updateAccountUI(); await pull(true); try{dailyBackupTick();}catch(e){} try{setTimeout(checkTeamInvites,1200);}catch(e){} try{_refreshShareNeeded().then(function(){publishSharedCal();});}catch(e){} try{applyMyFeatures();}catch(e){} try{loadHelpOwners();}catch(e){} try{ if(typeof window.johnMergeGiftActs==='function') setTimeout(window.johnMergeGiftActs,2500); }catch(e){} try{ setTimeout(function(){ if(window.johnFirstRunPerms)window.johnFirstRunPerms(); },1500); }catch(e){} try{ setTimeout(function(){ if(window.johnPush&&johnPush.register)johnPush.register(); },1800); }catch(e){} try{ setTimeout(_releaseDeviceTokens,1200); }catch(e){} try{ setTimeout(function(){ try{ if(localStorage.getItem('tb.locOn')==='1'&&window.johnLoc)johnLoc.start(); }catch(e){} },2200); }catch(e){} }
   async function loadHelpOwners(){
     try{
       if(!currentUser)return;
@@ -804,6 +815,7 @@
   }
 
   async function doLogout(){
+    _noSpace=false; _noSpaceWarned=false;
     try{ localStorage.removeItem('tb.myFeatNow'); if(window.johnResetFeatures)window.johnResetFeatures(); }catch(e){}
     try{ if(window._secStopAll)window._secStopAll(); }catch(e){}
     try{ if(window.johnLoc&&johnLoc.stop) await johnLoc.stop(); }catch(e){} // остановить фон-GPS + heartbeat, снять sharing (пока сессия жива)
