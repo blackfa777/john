@@ -62,6 +62,9 @@
 
   async function pull(initial){
     if(!currentUser || _switching) return;
+    // v2.89: ответ мог прийти, когда вошёл уже другой аккаунт (выход A и вход B на той же странице) — тогда ничего не применяем:
+    // иначе данные A записывались с tb.lastUser=B и уходили в облако B
+    var uid=currentUser.id, _gone=function(){ return !currentUser || currentUser.id!==uid || _switching; };
     if(!_ownerOK) initial=true;   // владение ещё не подтверждено (напр. первый запрос упал) — сверяемся как при входе
     try{
       if(initial){
@@ -70,15 +73,18 @@
         if(_lu===currentUser.id && lastSync){ _ownerOK=true; }   // свои, уже синхронизированные данные — всё как раньше
         else if(_lu && _lu!==currentUser.id){ await _switchAccount(_lu); return; }   // данные другого аккаунта
         else if(!_lu && lastSync){   // старое устройство без lastUser: своё доказывает ТОЧНОЕ совпадение версии облака
-          var own=await client.from('app_state').select('updated_at').eq('user_id',currentUser.id).maybeSingle();
-          if(own.error || _switching || !currentUser) return;
+          var own=await client.from('app_state').select('updated_at').eq('user_id',uid).maybeSingle();
+          if(own.error || _gone()) return;
           if(own.data && _sameTs(own.data.updated_at,lastSync)){ _ownerOK=true; try{ localStorage.setItem('tb.lastUser',currentUser.id); }catch(e){} }
           else { await _switchAccount(null); return; }
         }
-        try{ if(localStorage.getItem('tb.dirty')==='1' && lastSync){ await push(); try{localStorage.setItem('tb.lastUser',currentUser.id);}catch(e){} return; } }catch(e){}
+        try{ if(localStorage.getItem('tb.dirty')==='1' && lastSync){ await push(); if(!_gone()){ try{localStorage.setItem('tb.lastUser',uid);}catch(e){} } return; } }catch(e){}
       }
-      var res = await client.from('app_state').select('data,updated_at').eq('user_id', currentUser.id).maybeSingle();
+      var _seq=_pushSeq;
+      var res = await client.from('app_state').select('data,updated_at').eq('user_id', uid).maybeSingle();
+      if(_gone()) return;
       if(res.error){ console.warn('[auth] pull', res.error.message); return; }
+      if(_seq!==_pushSeq) return;   // v2.89: пока ждали ответ, ушла наша отправка — снимок старее её (откатил бы правку); сверится следующий pull
       if(res.data && res.data.data){
         var stamp = res.data.updated_at || '';
         if(!initial){
@@ -97,7 +103,10 @@
           var _bkOk=false; try{ localStorage.setItem('tb.preloginBackup', JSON.stringify({at:Date.now(),data:cur})); _bkOk=true; }catch(e){}
           if(!_bkOk){ _noSpace=true; _ownerOK=false; console.warn('[auth] pull: нет места для копии несинхронизированного'); _noSpaceToast('⚠ Нет места в памяти устройства — данные аккаунта не загружены'); return; }
         }
-        if(raw===localState()){ _stampSync(stamp); _ownerOK=true; try{ localStorage.setItem('tb.lastUser',currentUser.id); }catch(e){} return; }   // содержимое совпадает — только отметим версию
+        if(raw===localState()){   // содержимое совпадает — только отметим версию
+          _stampSync(stamp); _lastPushed=raw; _ownerOK=true; try{ localStorage.setItem('tb.lastUser',uid); }catch(e){}   // v2.89: _lastPushed — иначе сворачивание заново заливало то же самое
+          if(window._lastSaved!=null && window._lastSaved!==raw){ window._lastSaved=raw; if(typeof load==='function') load(); if(typeof renderAll==='function') renderAll(); }   // память этой вкладки отстала (писала другая)
+          return; }
         var _wrote=false; try{ localStorage.setItem(STORE_KEY, raw); _wrote=true; }catch(e){}
         if(!_wrote){   // не влезло — версию не штампуем, владение снимаем (следующий pull сверится заново)
           _noSpace=true; _ownerOK=false;
@@ -109,15 +118,15 @@
         _stampSync(stamp); _lastPushed=raw;
         try{ window._lastSaved=raw; }catch(e){}  // кэш дедупликации save() в главном скрипте
         try{ localStorage.removeItem('tb.dirty'); }catch(e){}
-        try{ localStorage.setItem('tb.lastUser',currentUser.id); }catch(e){}
+        try{ localStorage.setItem('tb.lastUser',uid); }catch(e){}
         _ownerOK=true;
         if(typeof load==='function') load();
         if(typeof renderAll==='function') renderAll();
       }else{
         // на сервере пусто — заливаем текущее локальное как первое состояние. Сюда попадаем только со СВОИМИ данными:
         // тот же lastUser или устройство, где аккаунтом ещё не пользовались (чужие уходят в _switchAccount).
-        _ownerOK=true; try{ localStorage.setItem('tb.lastUser',currentUser.id); }catch(e){}
-        await push();
+        _ownerOK=true; try{ localStorage.setItem('tb.lastUser',uid); }catch(e){}
+        await push(true);   // первое состояние уходит и без правок (dirty)
       }
     }catch(e){ console.warn('[auth] pull ex', e); }
   }
@@ -173,10 +182,14 @@
     location.reload();
   }
 
-  var _lastPushed=null,_pushing=false;
-  async function push(){
+  var _lastPushed=null,_pushing=false,_pushSeq=0,_lastTried=null,_lastTriedU=null;
+  async function push(force){
     if(!currentUser || !_ownerOK || _switching) return;   // v2.84: пока не подтверждено, что локальные данные — этого аккаунта
+    // v2.89: нет правок — нечего отправлять (сворачивание/выход заливали то же самое с новой меткой: ложный конфликт на другом
+    // устройстве, а без копии конфликта там стояла отправка). force — только первое состояние в пустое облако.
+    if(!force){ try{ if(localStorage.getItem('tb.dirty')!=='1') return; }catch(e){} }
     if(_pushing) return; // не гоняем два push параллельно
+    var uid=currentUser.id, _gone=function(){ return !currentUser || currentUser.id!==uid || _switching; };   // v2.89: см. pull
     var payload = localState();
     if(payload==null) return;
     if(payload===_lastPushed){
@@ -188,27 +201,32 @@
       // конфликт: облако менялось после нашей последней синхронизации (другое устройство)?
       // v2.88: чужую версию затираем, ТОЛЬКО сохранив её в tb.conflictBackup; не вышло (нет сети/места) — не отправляем
       // (dirty остаётся, повторим позже). Иначе старый экран (облако не влезло/не применилось) молча уничтожал новую версию.
-      var chk = await client.from('app_state').select('updated_at').eq('user_id', currentUser.id).maybeSingle();
-      if(chk.error) return;
+      var chk = await client.from('app_state').select('updated_at').eq('user_id', uid).maybeSingle();
+      if(chk.error || _gone()) return;
       if(chk.data && chk.data.updated_at && !_sameTs(chk.data.updated_at,lastSync)){
-        var full = await client.from('app_state').select('data').eq('user_id', currentUser.id).maybeSingle();
-        if(full.error) return;
+        var full = await client.from('app_state').select('data').eq('user_id', uid).maybeSingle();
+        if(full.error || _gone()) return;
         var rw=(full.data && full.data.data)?((typeof full.data.data==='string')?full.data.data:JSON.stringify(full.data.data)):null;
-        if(rw && rw.length>200 && rw!==_lastPushed && rw!==payload && _hasContent(rw)){
+        // v2.89: версия, которую отправляли мы сами (ответ upsert потерялся, а сервер записал), — не чужая: её копия затёрла бы копию чужой
+        if(rw && rw.length>200 && rw!==_lastPushed && rw!==payload && !(_lastTriedU===uid && rw===_lastTried) && _hasContent(rw)){
           var _cOk=false; try{ localStorage.setItem('tb.conflictBackup', JSON.stringify({at:Date.now(),data:rw})); _cOk=true; }catch(e){}
           if(!_cOk){ console.warn('[auth] push: нет места для копии версии облака — отправка отложена'); _noSpaceToast('⚠ Нет места в памяти устройства — отправка в облако остановлена'); return; }
         }
       }
       var stamp = new Date().toISOString();
+      if(_gone()) return;
+      _lastTried=payload; _lastTriedU=uid;
       var res = await client.from('app_state').upsert(
-        { user_id: currentUser.id, data: payload, updated_at: stamp },
+        { user_id: uid, data: payload, updated_at: stamp },
         { onConflict: 'user_id' }
       );
+      if(_gone()) return;
       if(res.error) console.warn('[auth] push', res.error.message);
       else{
-        _stampSync(stamp); _lastPushed=payload;
+        _stampSync(stamp); _lastPushed=payload; _pushSeq++;
         if(localState()===payload){ try{ localStorage.removeItem('tb.dirty'); }catch(e){} } // за время отправки могли появиться новые правки
-        try{ localStorage.setItem('tb.lastUser',currentUser.id); }catch(e){}
+        else setTimeout(scheduleSync,0);   // v2.89: появились — отправить и их (повтор push во время отправки просто выходил)
+        try{ localStorage.setItem('tb.lastUser',uid); }catch(e){}
         try{ publishSharedCal(); }catch(e){}
       }
     }catch(e){ console.warn('[auth] push ex', e); }
@@ -241,12 +259,13 @@
   }
   async function publishSharedCal(force){
     if(!currentUser||!_ownerOK||_switching||_noSpace)return;
+    var uid=currentUser.id;
     if(_teamShareNeeded===null)await _refreshShareNeeded();
-    if(!_teamShareNeeded)return;
+    if(!_teamShareNeeded||!currentUser||currentUser.id!==uid||_switching||!_ownerOK)return;   // v2.89: пока ждали — сменился аккаунт
     var payload=_buildSharedCal(); if(!payload)return;
     if(!force&&payload===_lastSharedPub)return;
     try{
-      var r=await client.from('shared_cal').upsert({owner_id:currentUser.id,data:payload,updated_at:new Date().toISOString()},{onConflict:'owner_id'});
+      var r=await client.from('shared_cal').upsert({owner_id:uid,data:payload,updated_at:new Date().toISOString()},{onConflict:'owner_id'});
       if(!r.error)_lastSharedPub=payload;
     }catch(e){}
   }
@@ -682,6 +701,17 @@
     if(syncTimer){ clearTimeout(syncTimer); syncTimer=null; }
     location.reload();
   }catch(_){} });
+
+  // v2.89, десктоп: другая вкладка того же аккаунта записала данные — подхватить их в память этой. Иначе её следующая правка
+  // молча затирала чужую: память вкладки старая, а версия в localStorage уже отмечена как синхронизированная. Пока печатают — позже.
+  var _tabT=null;
+  function _syncFromOtherTab(){ try{
+    if(_switching || window._johnNoSave) return;
+    var v=localState(); if(!v || v===window._lastSaved) return;
+    if(busyEditing()){ clearTimeout(_tabT); _tabT=setTimeout(_syncFromOtherTab,1500); return; }
+    window._lastSaved=v; if(typeof load==='function') load(); if(typeof renderAll==='function') renderAll();
+  }catch(e){} }
+  window.addEventListener('storage', function(e){ if(e && e.key===STORE_KEY && e.newValue) _syncFromOtherTab(); });
 
   // Живая синхронизация: подтягиваем облако при возврате в приложение и раз в минуту фоном.
   var lastPullAt = 0;
