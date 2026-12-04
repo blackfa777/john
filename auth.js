@@ -39,6 +39,27 @@
   var lastSync = null;                    // updated_at облачной версии, которую мы уже применили/записали
   try{ lastSync = localStorage.getItem('tb.lastSync'); }catch(e){}
   function _stampSync(s){ lastSync=s; try{ localStorage.setItem('tb.lastSync', s); }catch(e){} }
+  // v2.85: PostgREST отдаёт timestamptz как '…T10:00:00.28+00:00', а push штампует toISOString() '…T10:00:00.280Z' —
+  // строки не совпадают никогда, сравнивать только моменты времени (иначе ложные конфликты и затёртый conflictBackup)
+  function _sameTs(a,b){ if(!a||!b) return false; var x=Date.parse(a), y=Date.parse(b); return !isNaN(x) && x===y; }
+  function _hasContent(raw){   // есть ли в состоянии что-то пользовательское (пустой seed v2.85 — нет)
+    try{ var d=JSON.parse(raw); return ['people','meetings','tasks','boards','coproj','secCmds'].some(function(k){ return Array.isArray(d[k]) && d[k].length; }); }
+    catch(e){ return !!raw; } }
+  // v2.85: запись с освобождением места. Не влезло → удаляем самые старые копии прошлых пользователей (кроме keep),
+  // затем preloginBackup и conflictBackup, после каждого удаления — новая попытка. Возвращает true/false.
+  // Молча проваленная запись данных аккаунта приводила к тому, что облако затиралось стартовым набором.
+  function _lsPut(k, v, keep){
+    try{ localStorage.setItem(k, v); return true; }catch(e){}
+    var bk=[];
+    try{ for(var n=0;n<localStorage.length;n++){ var x=localStorage.key(n); if(x && x.indexOf('tb.prevUserBackup')===0 && x!==keep && x!==k){ var at=0; try{ at=JSON.parse(localStorage.getItem(x)).at||0; }catch(_){} bk.push({k:x,at:at}); } } }catch(e){}
+    bk.sort(function(a,b){ return a.at-b.at; });
+    var order=bk.map(function(o){ return o.k; }).concat(['tb.preloginBackup','tb.conflictBackup'].filter(function(x){ return x!==k && x!==keep; }));
+    for(var i=0;i<order.length;i++){
+      try{ localStorage.removeItem(order[i]); }catch(e){}
+      try{ localStorage.setItem(k, v); console.warn('[auth] мало места: удалена копия '+order[i]); return true; }catch(e){}
+    }
+    return false;
+  }
   // v2.84: «локальные данные принадлежат текущему аккаунту» подтверждено. Пока false — НИЧЕГО не отправляем в облако
   // (app_state, дневная копия, общий календарь): на устройстве могут лежать данные прошлого пользователя (случай dan, 14.09).
   var _ownerOK = false;
@@ -54,12 +75,13 @@
     try{
       if(initial){
         var _lu=null; try{ _lu=localStorage.getItem('tb.lastUser'); }catch(e){}
+        if(!_lu && !lastSync){ _lu=currentUser.id; try{ localStorage.setItem('tb.lastUser',_lu); }catch(e){} }   // v2.85: первый вход владеет несинхронизированным
         if(_lu===currentUser.id && lastSync){ _ownerOK=true; }   // свои, уже синхронизированные данные — всё как раньше
         else if(_lu && _lu!==currentUser.id){ await _switchAccount(_lu); return; }   // данные другого аккаунта
         else if(!_lu && lastSync){   // старое устройство без lastUser: своё доказывает ТОЧНОЕ совпадение версии облака
           var own=await client.from('app_state').select('updated_at').eq('user_id',currentUser.id).maybeSingle();
           if(own.error || _switching || !currentUser) return;
-          if(own.data && own.data.updated_at===lastSync){ _ownerOK=true; try{ localStorage.setItem('tb.lastUser',currentUser.id); }catch(e){} }
+          if(own.data && _sameTs(own.data.updated_at,lastSync)){ _ownerOK=true; try{ localStorage.setItem('tb.lastUser',currentUser.id); }catch(e){} }
           else { await _switchAccount(null); return; }
         }
         try{ if(localStorage.getItem('tb.dirty')==='1' && lastSync){ await push(); try{localStorage.setItem('tb.lastUser',currentUser.id);}catch(e){} return; } }catch(e){}
@@ -69,15 +91,22 @@
       if(res.data && res.data.data){
         var stamp = res.data.updated_at || '';
         if(!initial){
-          if(stamp && stamp===lastSync) return;   // облако не менялось с прошлого раза
-          if(syncTimer || busyEditing()) return;  // есть неотправленные правки или юзер печатает — не затираем
+          if(syncTimer) return;                   // отправка уже запланирована
+          // v2.85: dirty — раньше проверки версии и «печатает»: правка, сделанная без сети (отправка упала), уходит сама,
+          // как только livePull достучался до облака (отправка экран не меняет, поэтому фокус в поле ей не мешает)
           try{ if(localStorage.getItem('tb.dirty')==='1'){ push(); return; } }catch(e){}
+          if(busyEditing()) return;               // юзер печатает — облако поверх не применяем
+          if(_sameTs(stamp,lastSync)) return;     // облако не менялось с прошлого раза
         }
         // страховка: при входе, перед первой перезаписью облаком, сохраняем локальную копию
-        if(initial){ try{ var cur=localStorage.getItem(STORE_KEY); if(cur && cur.length>200) localStorage.setItem('tb.preloginBackup', JSON.stringify({at:Date.now(),data:cur})); }catch(e){} }
+        if(initial){ try{ var cur=localStorage.getItem(STORE_KEY); if(cur && cur.length>200 && _hasContent(cur)) localStorage.setItem('tb.preloginBackup', JSON.stringify({at:Date.now(),data:cur})); }catch(e){} }
         var raw = (typeof res.data.data==='string') ? res.data.data : JSON.stringify(res.data.data);
         if(raw===localState()){ _stampSync(stamp); _ownerOK=true; try{ localStorage.setItem('tb.lastUser',currentUser.id); }catch(e){} return; }   // содержимое совпадает — только отметим версию
-        try{ localStorage.setItem(STORE_KEY, raw); }catch(e){}
+        if(!_lsPut(STORE_KEY, raw)){   // v2.85: данные не записались — НЕ штампуем и не берём владение, иначе в облако ушёл бы старый/пустой экран
+          console.warn('[auth] pull: нет места для данных аккаунта');
+          try{ if(typeof toast==='function') toast('⚠ Нет места в памяти устройства — данные аккаунта не загружены'); }catch(e){}
+          return;
+        }
         _stampSync(stamp); _lastPushed=raw;
         try{ window._lastSaved=raw; }catch(e){}  // кэш дедупликации save() в главном скрипте
         try{ localStorage.removeItem('tb.dirty'); }catch(e){}
@@ -103,9 +132,12 @@
     _ownerOK=false; window._johnNoSave=true;   // save() основного скрипта — no-op до перезагрузки
     if(syncTimer){ clearTimeout(syncTimer); syncTimer=null; }
     showGate(); setMsg('Загружаю данные аккаунта…');   // чужие данные на экране не показываем
-    var cur=localState();
+    var cur=localState(), bk=null;
     try{ localStorage.removeItem(STORE_KEY); }catch(e){}   // сначала убрать чужое (и освободить место)
-    try{ if(cur && cur.length>200) localStorage.setItem('tb.prevUserBackup', JSON.stringify({at:Date.now(),user:prevUser||null,data:cur})); }catch(e){}
+    if(cur && cur.length>200 && _hasContent(cur)){   // v2.85: слот на каждого прошлого пользователя
+      bk='tb.prevUserBackup.'+(prevUser||'unknown'); var bv=JSON.stringify({at:Date.now(),user:prevUser||null,data:cur});
+      _lsPut(bk,bv);
+    }
     // копии прошлого аккаунта: preloginBackup предлагается кнопкой «Вернуть данные из локальной копии» → ушёл бы в новый аккаунт
     // tb.apikey — личный ключ ИИ прошлого пользователя (иначе запросы нового шли бы с его ключом)
     ['tb.preloginBackup','tb.conflictBackup','tb.dirty','tb.lastSync','tb.locOn','tb.myFeatNow','tb.apikey'].forEach(function(k){ try{ localStorage.removeItem(k); }catch(e){} });
@@ -118,8 +150,8 @@
       var res=await client.from('app_state').select('data,updated_at').eq('user_id', uid).maybeSingle();
       if(!res.error && res.data && res.data.data && currentUser && currentUser.id===uid){
         var raw=(typeof res.data.data==='string') ? res.data.data : JSON.stringify(res.data.data);
-        try{ localStorage.setItem(STORE_KEY, raw); localStorage.setItem('tb.lastSync', res.data.updated_at||''); }
-        catch(e){ try{ localStorage.removeItem(STORE_KEY); localStorage.removeItem('tb.lastSync'); }catch(_){} }
+        if(_lsPut(STORE_KEY, raw, bk)){ try{ localStorage.setItem('tb.lastSync', res.data.updated_at||''); }catch(e){ try{ localStorage.removeItem(STORE_KEY); }catch(_){} } }
+        else { try{ localStorage.removeItem(STORE_KEY); localStorage.removeItem('tb.lastSync'); }catch(_){} }
       }
       // нет строки или сеть упала — чистая установка; после перезагрузки обычный вход сверит облако ДО любой отправки
     }catch(e){}
@@ -141,11 +173,11 @@
       // конфликт: облако менялось после нашей последней синхронизации (другое устройство)?
       try{
         var chk = await client.from('app_state').select('updated_at').eq('user_id', currentUser.id).maybeSingle();
-        if(!chk.error && chk.data && chk.data.updated_at && chk.data.updated_at!==lastSync){
+        if(!chk.error && chk.data && chk.data.updated_at && !_sameTs(chk.data.updated_at,lastSync)){
           var full = await client.from('app_state').select('data').eq('user_id', currentUser.id).maybeSingle();
           if(!full.error && full.data && full.data.data){
             var rw=(typeof full.data.data==='string')?full.data.data:JSON.stringify(full.data.data);
-            if(rw && rw.length>200) localStorage.setItem('tb.conflictBackup', JSON.stringify({at:Date.now(),data:rw}));
+            if(rw && rw.length>200 && rw!==_lastPushed && rw!==payload) localStorage.setItem('tb.conflictBackup', JSON.stringify({at:Date.now(),data:rw}));
           }
         }
       }catch(e){}
@@ -259,7 +291,10 @@
       try{ var P=this._prefs(); if(!P||!currentUser)return;
         var r=await P.get({key:'locator.pushtoken'}); var tok=r&&r.value;
         if(!tok||this._lastPushTok===tok)return; this._lastPushTok=tok;
-        await client.from('location_push_tokens').upsert({user_id:currentUser.id,token:tok,updated_at:new Date().toISOString()},{onConflict:'user_id'});
+        // v2.85: claim_location_push_token (SECURITY DEFINER) снимает этот токен у других аккаунтов — на общем телефоне
+        // location-пуш будит только того, кто вошёл последним. Нет функции на сервере / ошибка → прежняя запись своей строки.
+        var cr=await client.rpc('claim_location_push_token',{p_token:tok});
+        if(cr&&cr.error) await client.from('location_push_tokens').upsert({user_id:currentUser.id,token:tok,updated_at:new Date().toISOString()},{onConflict:'user_id'});
       }catch(e){}
     },
     // Владелец, пока смотрит карту, зовёт это со списком видимых — сервер ставит им «живой режим».
@@ -311,7 +346,8 @@
       }catch(e){}
     },
     start: async function(){
-      var self=this; self._lastPush=0; self._lastGood=null; self._lastCoords=null; self._lastHist=null; self._rej=0; self._lastNet=0; // сброс кэша — heartbeat не опубликует старую/чужую точку
+      var self=this; self._lastPush=0; self._lastGood=null; self._lastCoords=null; self._lastHist=null; self._rej=0; self._lastNet=0; // сброс кэша — heartbeat не опубликует старую/чужую
+      self._lastPushTok=null; // v2.85: выход удаляет строку location_push_tokens — новый start обязан залить токен заново точку
       try{localStorage.setItem('tb.locOn','1');}catch(e){} // запомнить — авто-возобновление при перезапуске
       try{ self._mirrorNative(true); }catch(e){} // ключ+url в натив — чтобы натив слал позицию, когда приложение выгружено
       try{ setTimeout(function(){ self._uploadPushToken(); },3500); }catch(e){} // location-push токен (натив регистрирует async)
@@ -422,7 +458,13 @@
         window.johnPush._lsn=true;
         PN.addListener('registration',function(t){
           try{ localStorage.setItem('tb.pushDbg','token '+String(t.value||'').slice(0,10)); localStorage.setItem('tb.pushTok',String(t.value||'')); }catch(e){}
-          try{ client.from('push_tokens').upsert({user_id:currentUser.id,token:t.value,platform:'ios',updated_at:new Date().toISOString()},{onConflict:'user_id,token'}).then(function(){}); }catch(e){}
+          // v2.85: claim_push_token (SECURITY DEFINER) снимает этот токен у других аккаунтов: сигналы прошлого
+          // пользователя телефона не звонят новому, даже если его выход не дошёл до сети. Нет функции / ошибка → прежний upsert.
+          try{ if(!currentUser)return; var u=currentUser.id, tv=t.value;
+            client.rpc('claim_push_token',{p_token:tv,p_platform:'ios'}).then(function(r){
+              if(r&&r.error) client.from('push_tokens').upsert({user_id:u,token:tv,platform:'ios',updated_at:new Date().toISOString()},{onConflict:'user_id,token'}).then(function(){});
+            });
+          }catch(e){}
         });
         PN.addListener('registrationError',function(e){ try{ localStorage.setItem('tb.pushDbg','err '+JSON.stringify(e).slice(0,120)); }catch(_){} });
         PN.addListener('pushNotificationReceived',function(n){ try{ if(typeof window._secOnPush==='function')window._secOnPush(n); }catch(e){} });
@@ -636,7 +678,18 @@
     if(Date.now()-_featLastCheck>5*60*1000){ _featLastCheck=Date.now(); try{applyMyFeatures();}catch(e){} try{loadHelpOwners();}catch(e){} } } }, 60000);
 
   /* ---------- поток авторизации ---------- */
-  async function onAuthed(){ _applyCachedFeatures(); hideGate(); updateAccountUI(); await pull(true); try{dailyBackupTick();}catch(e){} try{setTimeout(checkTeamInvites,1200);}catch(e){} try{_refreshShareNeeded().then(function(){publishSharedCal();});}catch(e){} try{applyMyFeatures();}catch(e){} try{loadHelpOwners();}catch(e){} try{ if(typeof window.johnMergeGiftActs==='function') setTimeout(window.johnMergeGiftActs,2500); }catch(e){} try{ setTimeout(function(){ if(window.johnFirstRunPerms)window.johnFirstRunPerms(); },1500); }catch(e){} try{ setTimeout(function(){ if(window.johnPush&&johnPush.register)johnPush.register(); },1800); }catch(e){} try{ setTimeout(function(){ try{ if(localStorage.getItem('tb.locOn')==='1'&&window.johnLoc)johnLoc.start(); }catch(e){} },2200); }catch(e){} }
+  // v2.85: release_device_tokens (SECURITY DEFINER) снимает токены этого устройства (APNs и location-push) у ДРУГИХ аккаунтов.
+  // Нужно на каждом входе: claim срабатывает, только если новый пользователь разрешил пуши / включил локатор.
+  // Нет функции на сервере — ничего (RLS не даёт тронуть чужие строки).
+  async function _releaseDeviceTokens(){
+    if(!currentUser || _switching) return;
+    try{ var pt=null; try{ pt=localStorage.getItem('tb.pushTok'); }catch(e){}
+      var lt=null; var P=window.johnLoc&&johnLoc._prefs&&johnLoc._prefs();
+      if(P){ try{ var r=await P.get({key:'locator.pushtoken'}); lt=r&&r.value; }catch(e){} }
+      if(pt||lt) await client.rpc('release_device_tokens',{p_push:pt||null,p_loc:lt||null});
+    }catch(e){}
+  }
+  async function onAuthed(){ _applyCachedFeatures(); hideGate(); updateAccountUI(); await pull(true); try{dailyBackupTick();}catch(e){} try{setTimeout(checkTeamInvites,1200);}catch(e){} try{_refreshShareNeeded().then(function(){publishSharedCal();});}catch(e){} try{applyMyFeatures();}catch(e){} try{loadHelpOwners();}catch(e){} try{ if(typeof window.johnMergeGiftActs==='function') setTimeout(window.johnMergeGiftActs,2500); }catch(e){} try{ setTimeout(function(){ if(window.johnFirstRunPerms)window.johnFirstRunPerms(); },1500); }catch(e){} try{ setTimeout(function(){ if(window.johnPush&&johnPush.register)johnPush.register(); },1800); }catch(e){} try{ setTimeout(_releaseDeviceTokens,1200); }catch(e){} try{ setTimeout(function(){ try{ if(localStorage.getItem('tb.locOn')==='1'&&window.johnLoc)johnLoc.start(); }catch(e){} },2200); }catch(e){} }
   async function loadHelpOwners(){
     try{
       if(!currentUser)return;
@@ -748,8 +801,9 @@
     try{ if(window.johnLoc&&johnLoc.stop) await johnLoc.stop(); }catch(e){} // остановить фон-GPS + heartbeat, снять sharing (пока сессия жива)
     await _dropDeviceTokens();   // сигналы ушедшего аккаунта больше не звонят на этом устройстве
     try{ await push(); }catch(e){}
-    try{ localStorage.removeItem('tb.dirty'); }catch(e){}
-    try{ await client.auth.signOut(); }catch(e){}
+    // v2.85: tb.dirty НЕ стираем: если push не дошёл (нет сети), тот же человек при следующем входе дошлёт правки;
+    // вход другого аккаунта всё равно идёт через _switchAccount, который сбрасывает dirty и уносит данные в копию
+    await _signOutHard();
     currentUser=null; _ownerOK=false; updateAccountUI(); showGate();
   }
 
@@ -762,16 +816,28 @@
       if(P){ var r=await P.get({key:'locator.pushtoken'}); if(r&&r.value) await client.from('location_push_tokens').delete().eq('user_id',currentUser.id).eq('token',r.value); } }catch(e){}
   }
 
+  // v2.85: signOut() без сети возвращает ошибку и НЕ удаляет сохранённую сессию — при следующем запуске на общем телефоне
+  // входил бы прошлый пользователь. Тогда стираем ключи сессии сами (signOut({scope:'local'}) тоже ходит в сеть).
+  async function _signOutHard(){
+    var r=null; try{ r=await client.auth.signOut(); }catch(e){ r={error:e}; }
+    if(r && r.error){ try{ if(client.auth.stopAutoRefresh) client.auth.stopAutoRefresh(); }catch(e){}   // иначе фоновое обновление токена записало бы сессию обратно
+      try{ localStorage.removeItem('john.auth'); localStorage.removeItem('john.auth-code-verifier'); localStorage.removeItem('john.auth-user'); }catch(e){} }
+  }
+
   async function doDelete(){
     if(!currentUser) return;
     if(!window.confirm('Удалить аккаунт и все облачные данные без возможности восстановления?')) return;
-    // как при выходе: остановить локатор и сигналы, пока сессия жива (иначе фон-GPS продолжал бы писать позицию)
+    // как при выходе: остановить локатор, пока сессия жива (иначе фон-GPS продолжал бы писать позицию)
+    var _locWas=false; try{ _locWas=localStorage.getItem('tb.locOn')==='1'; }catch(e){}
+    try{ if(window.johnLoc&&johnLoc.stop) await johnLoc.stop(); }catch(e){}
+    // v2.85: «Аккаунт удалён» — только если сервер подтвердил оба удаления (без сети раньше врали и разлогинивали)
+    var _delFail=function(){ var m='Не удалось удалить аккаунт — нет связи с сервером. Повторите позже.'; try{ if(typeof toast==='function') toast(m); }catch(e){} setMsg(m,true);
+      if(_locWas){ try{ if(window.johnLoc&&johnLoc.start) johnLoc.start(); }catch(e){} } };   // аккаунт остался — вернуть локатор, как был
+    try{ var d=await client.from('app_state').delete().eq('user_id', currentUser.id); if(d&&d.error){ _delFail(); return; } }catch(e){ _delFail(); return; }
+    try{ var r=await client.rpc('delete_current_user'); if(r&&r.error){ console.warn('[auth] delete', r.error.message); _delFail(); return; } }catch(e){ _delFail(); return; }
     try{ localStorage.removeItem('tb.myFeatNow'); if(window.johnResetFeatures)window.johnResetFeatures(); }catch(e){}
     try{ if(window._secStopAll)window._secStopAll(); }catch(e){}
-    try{ if(window.johnLoc&&johnLoc.stop) await johnLoc.stop(); }catch(e){}
-    try{ await client.from('app_state').delete().eq('user_id', currentUser.id); }catch(e){}
-    try{ var r=await client.rpc('delete_current_user'); if(r&&r.error) console.warn('[auth] delete', r.error.message); }catch(e){}
-    try{ await client.auth.signOut(); }catch(e){}
+    await _signOutHard();
     currentUser=null; _ownerOK=false; updateAccountUI(); showGate();
     setMsg('Аккаунт удалён.');
   }

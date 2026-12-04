@@ -2369,17 +2369,15 @@ const SEED_PROJ=[
 ];
 let projects=[];
 
-const SEED_PEOPLE=[
-  ["Агроном",1,0,[]],["Красавчик",1,0,[]],["Гагик",1,0,[]],["Малыш",1,0,[]],
-  ["Руслан Юрист",1,1,[]],["Друг Ю (А)",1,0,[]],["ЯЮ",1,0,[]],["Тёма (малой)",1,0,[]],
-  ["Сеня (Арсен)",1,0,[]],["Рустам",1,0,[]],["Спартак",1,0,[]],["Псих",1,0,[]],
-  ["Юра руководитель",1,1,[]],["Аким",1,0,[]],["Дася",1,0,[]],["Даня Давид",1,0,[]],
-  ["Ол",1,0,[]],["Сергей юрист",1,1,[]],["Сергей байр",1,0,[]],["Виктор Андрей",1,0,[]],
-  ["Андрей Друг (Ю)",1,0,[]],["Илья (проект Давид)",1,1,[]],["Гатунок",1,0,[]],
-  ["Игорь три буквы",1,0,[]],["Тёма Г.",1,0,[]],["Никитин",1,0,[]],
-  ["КХ",2,0,[]],["Ю",2,1,[]],["Брат",2,2,[]],["Брат малой",2,0,[]],["Даня",2,2,[]],["Давид",2,2,[]],
-  ["Св",3,0,[]],["Па",3,0,[]],["Ба",3,0,[]],["Ба",3,0,[]],["Ма",3,0,[]],
-];
+// v2.85: новый аккаунт / чистая установка начинают с ПУСТОЙ картотеки (раньше сюда были вшиты реальные контакты владельца —
+// они попадали в каждый новый аккаунт и в публичный веб-десктоп)
+const SEED_PEOPLE=[];
+// v2.85: старый набор уже лежит в localStorage устройств и браузеров, где версия ≤v2.84 открывалась без входа. Здесь — только
+// хеши (FNV-1a) тех имён, без самих имён. На устройстве, где ни разу не входили (нет tb.lastUser и tb.lastSync), нетронутые
+// (updated:0) люди из набора удаляются при загрузке — иначе первый вход залил бы их в новый аккаунт.
+const _OLD_SEED_H=new Set([3567428643,2485832861,3364017325,201598117,3630836050,2415503310,2549026128,379299355,1758361451,2300871643,4278607747,905163758,1005673376,3692102699,795891317,233008115,2227838606,1112274417,1452211184,1783260626,3979720107,555177072,465033808,3968951545,4083033045,884449983,4275296504,721833201,1294204042,1589392274,813428265,3657291069,2480929914,365375802,297279588,297279588,264562993]);
+function _fnv1a(s){let h=0x811c9dc5;for(let k=0;k<s.length;k++){h^=s.charCodeAt(k);h=Math.imul(h,0x01000193)>>>0;}return h>>>0;}
+function _oldSeedP(p){return !!p&&!p.updated&&_OLD_SEED_H.has(_fnv1a(String(p.nm||'').trim()));}
 let people=[];
 
 const STORE_KEY="trustboard.v4";
@@ -2430,7 +2428,9 @@ function _seqFrom(arr){var mx=0;(arr||[]).forEach(function(o){var v=parseInt(Str
 function _plu(n,a,b,c){var x=Math.abs(n)%100,d=x%10;if(x>10&&x<20)return c;if(d>1&&d<5)return b;if(d===1)return a;return c;}
 function load(){
   try{const raw=localStorage.getItem(STORE_KEY);if(raw){const d=JSON.parse(raw);
-    if(d.projects&&d.people&&d.people.length){projects=d.projects;people=d.people;
+    if(d.projects&&Array.isArray(d.people)){
+      try{if(!localStorage.getItem('tb.lastUser')&&!localStorage.getItem('tb.lastSync')){const n0=d.people.length;d.people=d.people.filter(p=>!_oldSeedP(p));if(d.people.length!==n0)localStorage.setItem(STORE_KEY,JSON.stringify(d));}}catch(e){}
+      projects=d.projects;people=d.people; // v2.85: пустая картотека — тоже данные (иначе seed() терял встречи/дела)
       spheres=(d.spheres&&d.spheres.length)?d.spheres:SEED_LIFE.map(s=>({id:s.id,nm:s.nm,col:s.col}));
       coproj=Array.isArray(d.coproj)?d.coproj:[];
       meetings=Array.isArray(d.meetings)?d.meetings:[];_mseq=d.mseq||_seqFrom(meetings);
@@ -3464,7 +3464,7 @@ document.getElementById('confirmYes').addEventListener('click',()=>{const cb=con
 document.getElementById('confirmNo').addEventListener('click',closeConfirm);
 
 // ---------- controls ----------
-window.APP_VER='v2.84';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
+window.APP_VER='v2.86';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
 function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),1600);}
 function animInOnce(id){var el=document.getElementById(id);if(!el)return;el.classList.add('animin');clearTimeout(el._aiT);el._aiT=setTimeout(function(){el.classList.remove('animin');},650);}
 document.getElementById('addBtn').addEventListener('click',addPerson);
@@ -3500,9 +3500,9 @@ document.getElementById('filterDone').addEventListener('click',closeFilter);
 document.getElementById('filterClear').addEventListener('click',()=>{ui.fl={lvl:[],life:[],proj:[],co:[],biz:[],score:[],has:[],status:[],attn:false,mm:false,broken:false};fltOpen=null;openFilter();renderBoard();syncFilterBtn();});
 
 // ---------- backup ----------
-function exportData(){return JSON.stringify({projects,spheres,coproj,people,seq:_seq,pseq:_pseq,pcolor:_pcolor,sseq:_sseq,scolor:_scolor,cseq:_cseq,ccolor:_ccolor,ui:{dense:ui.dense,sort:ui.sort},sumLog,meetings,mseq:_mseq,tasks,tseq:_tseq,taskLog,boards,bseq:_bseq,statuses:STATUSES},null,2);}
+function exportData(){return JSON.stringify({projects,spheres,coproj,people,seq:_seq,pseq:_pseq,pcolor:_pcolor,sseq:_sseq,scolor:_scolor,cseq:_cseq,ccolor:_ccolor,ui:{dense:ui.dense,sort:ui.sort,remNight:ui.remNight,remMorning:ui.remMorning,notifSeen:ui.notifSeen,lockResume:ui.lockResume},sumLog,meetings,mseq:_mseq,tasks,tseq:_tseq,taskLog,boards,bseq:_bseq,statuses:STATUSES,secCmds},null,2);} // secKey в файл не кладём: по нему шлют сигналы охране (облако и так хранит его)
 function applyImport(d){
-  if(!(d&&d.people&&d.projects))return false;
+  if(!(d&&Array.isArray(d.people)&&d.projects))return false;
   projects=d.projects;people=d.people;
   spheres=(d.spheres&&d.spheres.length)?d.spheres:SEED_LIFE.map(s=>({id:s.id,nm:s.nm,col:s.col}));
   coproj=Array.isArray(d.coproj)?d.coproj:[];
@@ -3512,7 +3512,7 @@ function applyImport(d){
   _seq=d.seq||_seqFrom(people);_pseq=d.pseq||_seqFrom(projects);_pcolor=d.pcolor||projects.length;
   _sseq=d.sseq||_seqFrom(spheres);_scolor=d.scolor||spheres.length;_cseq=d.cseq||_seqFrom(coproj);_ccolor=d.ccolor||coproj.length;
   if(d.ui){ui.dense=d.ui.dense!==false;ui.sort=d.ui.sort||'name';ui.remNight=d.ui.remNight!==false;ui.remMorning=d.ui.remMorning!==false;ui.notifSeen=d.ui.notifSeen||0;ui.lockResume=d.ui.lockResume!==false;}
-  secCmds=Array.isArray(d.secCmds)?d.secCmds:[];secKey=d.secKey||'';STATUSES=Array.isArray(d.statuses)?d.statuses.slice():DEFAULT_STATUSES.slice();
+  if(Array.isArray(d.secCmds))secCmds=d.secCmds;if(typeof d.secKey==='string')secKey=d.secKey;STATUSES=Array.isArray(d.statuses)?d.statuses.slice():DEFAULT_STATUSES.slice();
   sumLog=Array.isArray(d.sumLog)?d.sumLog:[];
   syncDenseBtn();if(sortSel)sortSel.value=ui.sort;renderAll();save();return true;
 }
@@ -4140,7 +4140,7 @@ function setMeetPersonLabel(){const b=document.getElementById('meetPersonBtn');c
 function renderPpList(filter){
   const el=document.getElementById('ppList');const q=(filter||'').trim().toLowerCase();
   const list=people.slice().sort((a,b)=>a.nm.localeCompare(b.nm,'ru')).filter(p=>p.id!==ppExclude&&(!q||p.nm.toLowerCase().includes(q)));
-  if(!list.length){el.innerHTML='<div class="ppempty">Никого не найдено</div>';return;}
+  if(!list.length){el.innerHTML='<div class="ppempty">'+(people.length?'Никого не найдено':'Картотека пуста — добавьте человека в разделе «Люди»')+'</div>';return;}
   el.innerHTML=list.map(p=>{const tc=(TIERS[p.t]||TIERS[0]).color;return '<div class="pprow'+(p.id===ppCurrentId?' on':'')+'" data-pp="'+p.id+'"><span class="pdotc" style="background:'+tc+'"></span><span class="ppn">'+esc(p.nm)+'</span><span class="ppt">ур. '+p.t+'</span></div>';}).join('');
   el.querySelectorAll('[data-pp]').forEach(r=>r.addEventListener('click',()=>{const id=r.dataset.pp;closePersonPick();if(ppOnPick)ppOnPick(id);}));
 }
@@ -4589,7 +4589,7 @@ function refreshAfterMeet(){
 }
 function saveMeet(){
   const person=meetPersonId||null;
-  if(!person){toast('Выбери человека для встречи');return;}
+  if(!person&&people.length){toast('Выбери человека для встречи');return;}
   const atv=document.getElementById('meetAt').value;if(!atv){toast('Укажи дату');return;}
   const at=parseDateField(atv);
   const endv=document.getElementById('meetEnd').value;const end=endv?parseDateField(endv):null;
