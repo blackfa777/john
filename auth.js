@@ -87,7 +87,7 @@
         }
         try{ if(localStorage.getItem('tb.dirty')==='1' && lastSync){ await push(); if(!_gone()){ try{localStorage.setItem('tb.lastUser',uid);}catch(e){} } return; } }catch(e){}
       }
-      var _seq=_pushSeq, _ls0=lastSync;
+      var _seq=_pushSeq, _ls0=lastSync, _t0=Date.now();
       var res = await client.from('app_state').select('data,updated_at').eq('user_id', uid).maybeSingle();
       if(_gone()) return;
       if(res.error){ console.warn('[auth] pull', res.error.message); return; }
@@ -105,7 +105,7 @@
           // как только livePull достучался до облака (отправка экран не меняет, поэтому фокус в поле ей не мешает)
           try{ if(localStorage.getItem('tb.dirty')==='1'){ push(); return; } }catch(e){}
           if(busyEditing()) return;               // юзер печатает — облако поверх не применяем
-          if(_sameTs(stamp,lastSync)) return;     // облако не менялось с прошлого раза
+          if(_sameTs(stamp,lastSync)){ _catchUpCal(_t0); return; }     // облако не менялось с прошлого раза
         }
         var raw = (typeof res.data.data==='string') ? res.data.data : JSON.stringify(res.data.data);
         // страховка перед перезаписью облаком: копия нужна только НЕСИНХРОНИЗИРОВАННОМУ (dirty / ни разу не синхронизировано) —
@@ -137,7 +137,9 @@
         var _shut=false; try{ if(typeof _closeSheetsForSync==='function') _shut=_closeSheetsForSync(); }catch(e){}
         if(typeof load==='function') load();
         if(typeof renderAll==='function') renderAll();
-        if(_shut){ try{ if(typeof toast==='function') toast('Данные обновились с другого устройства — окно закрыто'); }catch(e){} }
+        if(_shut){ try{ var _m='Данные обновились с другого устройства — окно закрыто';
+          if(document.querySelector('.pinpad.show')) window._syncNote=_m;   // v2.94: под экраном ПИН тост не виден — покажет closePad()
+          else if(typeof toast==='function') toast(_m); }catch(e){} }
       }else{
         // на сервере пусто — заливаем текущее локальное как первое состояние. Сюда попадаем только со СВОИМИ данными:
         // тот же lastUser или устройство, где аккаунтом ещё не пользовались (чужие уходят в _switchAccount).
@@ -203,8 +205,9 @@
     if(!currentUser || !_ownerOK || _switching) return;   // v2.84: пока не подтверждено, что локальные данные — этого аккаунта
     // v2.89: нет правок — нечего отправлять (сворачивание/выход заливали то же самое с новой меткой: ложный конфликт на другом
     // устройстве, а без копии конфликта там стояла отправка). force — только первое состояние в пустое облако.
-    // v2.91: правку могла отправить соседняя вкладка — тогда календарь команды (из памяти) публикует эта, если её память свежая
-    if(!force){ try{ if(localStorage.getItem('tb.dirty')!=='1'){ if(localStorage.getItem('tb.sharePending')==='1' || _calChanged()) _pubPending(); return; } }catch(e){} }
+    // v2.94: без правок календарь команды здесь НЕ публикуется (из сворачивания iOS усыплял страницу посреди сверки) —
+    // догоняет pull в переднем плане (_catchUpCal), когда облако = lastSync
+    if(!force){ try{ if(localStorage.getItem('tb.dirty')!=='1') return; }catch(e){} }
     if(_pushing) return; // не гоняем два push параллельно
     var uid=currentUser.id, _gone=function(){ return !currentUser || currentUser.id!==uid || _switching; };   // v2.89: см. pull
     _rdSync();
@@ -276,27 +279,22 @@
   }
   // v2.92: «публикация должна догнать» — общий для вкладок флаг: пропустила устаревшая вкладка или не дошёл upsert
   function _sharePend(on){ try{ if(on) localStorage.setItem('tb.sharePending','1'); else localStorage.removeItem('tb.sharePending'); }catch(e){} }
-  // v2.92: догоняющая публикация (из push без правок) — только если память страницы = последняя версия облака;
-  // иначе (облако ушло дальше с другого устройства) выложили бы старый календарь поверх свежего. v2.91 публиковала на каждом
-  // сворачивании без проверки — iPhone со старой памятью затирал календарь, опубликованный Mac'ом.
   // v2.93: календарь в памяти отличается от последней публикации этой страницы (принята чужая версия — _lastSharedPub
-  // сброшен, или сменилась дата: «через N дн», окно событий) — догнать при сворачивании (через ту же сверку с облаком)
+  // сброшен, или сменилась дата: «через N дн», окно событий)
   function _calChanged(){
     try{ if(!_teamShareNeeded||!currentUser||!_ownerOK||_switching||_noSpace) return false;
       if(window._lastSaved!==localState()) return false;
       var c=_buildSharedCal(); return !!c && JSON.stringify(c)!==_lastSharedPub;
     }catch(e){ return false; }
   }
-  async function _pubPending(){
-    if(!currentUser||!_ownerOK||_switching||_noSpace)return;
-    var uid=currentUser.id;
+  // v2.94: догоняющая публикация (флаг tb.sharePending или _calChanged) — в ПЕРЕДНЕМ плане, из pull, который только что
+  // подтвердил: облако = lastSync, правок нет (память страницы = последняя версия облака). v2.92–2.93 запускали её при
+  // сворачивании: сверка и запись шли двумя запросами, iOS усыплял страницу между ними, и после пробуждения старый календарь
+  // ложился поверх свежего с Mac. Ответ pull, шедший дольше 3 с (страница спала / сеть тормозит), — не основание: догонит следующий.
+  function _catchUpCal(t0){
     try{
-      var c=await client.from('app_state').select('updated_at').eq('user_id',uid).maybeSingle();
-      if(c.error||!c.data||!currentUser||currentUser.id!==uid||_switching)return;
-      _rdSync();
-      if(!_sameTs(c.data.updated_at,lastSync))return;
-      if(localStorage.getItem('tb.dirty')==='1')return;
-      await publishSharedCal();
+      if(Date.now()-t0>3000) return;
+      if(localStorage.getItem('tb.sharePending')==='1' || _calChanged()) publishSharedCal();
     }catch(e){}
   }
   async function publishSharedCal(force){

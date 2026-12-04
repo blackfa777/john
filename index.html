@@ -2458,8 +2458,8 @@ function _reattachOpen(){try{if(tlPerson){const np=people.find(q=>q.id===tlPerso
   if(open)bcRender();}catch(e){}}
 // v2.93: auth.js pull применяет облако под открытой шторкой — сначала закрыть шторки (их обработчики держат ссылки на старые
 // объекты: заметка/дело/подарок ушли бы в никуда при тосте «сохранено»). true — что-то было открыто (тост «окно закрыто»)
-function _closeSheetsForSync(){try{if(!document.querySelector('.sheet.show:not(#navSheet)')&&!document.querySelector('.ppick.show'))return false;}catch(e){return false;}
-  try{closeAllSheets();}catch(e){}try{closeConfirm();}catch(e){}
+function _closeSheetsForSync(){try{if(!document.querySelector('.sheet.show:not(#navSheet)')&&!document.querySelector('.ppick.show')&&!document.querySelector('#jdOverlay.show'))return false;}catch(e){return false;}
+  try{closeAllSheets();}catch(e){}try{closeConfirm();}catch(e){}try{jdClose();}catch(e){}
   try{document.querySelectorAll('.sheet.show').forEach(el=>el.classList.remove('show'));backdrop.classList.remove('show');}catch(e){}
   return true;}
 var _lastSaved=null,_quotaWarned=false;
@@ -3486,7 +3486,7 @@ document.getElementById('confirmYes').addEventListener('click',()=>{const cb=con
 document.getElementById('confirmNo').addEventListener('click',closeConfirm);
 
 // ---------- controls ----------
-window.APP_VER='v2.93';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
+window.APP_VER='v2.94';(function(){try{document.querySelectorAll('.ctitle').forEach(function(t){if(!t.querySelector('.verbadge')){var e=document.createElement('span');e.className='verbadge';e.textContent=window.APP_VER;t.appendChild(e);}});}catch(e){}})();
 function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),1600);}
 function animInOnce(id){var el=document.getElementById(id);if(!el)return;el.classList.add('animin');clearTimeout(el._aiT);el._aiT=setTimeout(function(){el.classList.remove('animin');},650);}
 document.getElementById('addBtn').addEventListener('click',addPerson);
@@ -3649,7 +3649,7 @@ function clearPin(){try{localStorage.removeItem(PIN_KEY);}catch(e){}}
 const pinpad=document.getElementById("pinpad"),padBox=document.getElementById("padBox"),padTitle=document.getElementById("padTitle"),padDots=document.getElementById("padDots"),padMsg=document.getElementById("padMsg"),padKeys=document.getElementById("padKeys"),padCancel=document.getElementById("padCancel"),padRemove=document.getElementById("padRemove"),padDone=document.getElementById("padDone");
 let padMode="unlock",padEntry="",padFirst="";
 function openPad(mode){padMode=mode;padEntry="";padFirst="";padMsg.textContent="";pinpad.classList.add("show");renderPad();}
-function closePad(){pinpad.classList.remove("show");}
+function closePad(){pinpad.classList.remove("show");if(window._syncNote){const m=window._syncNote;window._syncNote=null;setTimeout(()=>toast(m),250);}}
 function renderPad(){
   padTitle.textContent=padMode==="confirm"?"Повторите ПИН":padMode==="set"?"Придумайте ПИН":"Введите ПИН";
   let target=0;if(padMode==="unlock"){const p=getPin();target=p&&p.n?p.n:0;}
@@ -7188,6 +7188,9 @@ body:not(.light) #authGate .auth-btn{background:#232234;box-shadow:var(--shadow-
 .stm-b.del{color:#e11d48}
 .stm-b.ok{background:#2f6df0;border-color:#2f6df0;color:#fff}
 .stm-conf{font-size:12.5px;color:var(--muted);flex:1;min-width:0;line-height:1.35}
+/* v2.94: уезжающая шторка (0.38 с анимации) больше не ловит тапы — её обработчики уже сброшены (statusPerson=null…), а после
+   приёма облака держат старые объекты */
+.sheet:not(.show){pointer-events:none}
 </style>
 <style>
 /* ═════ v2.74: единая система нажатий ═════
